@@ -126,6 +126,11 @@ const char* WIFI_NAMESPACE    = "ha-wifi";
 const int   RELAY_PINS[4]     = {23, 22, 21, 19};  // ch1..ch4
 const bool  RELAY_ACTIVE_LOW  = true;              // set false for active-HIGH relay modules
 
+// Open the setup AP straight away when the saved network is not visible on
+// 2.4 GHz (typical for a 5 GHz-only SSID or a renamed router). Set to false to
+// only retry instead. The AP closes itself once any network is joined.
+const bool  RESCUE_AP_WHEN_SSID_MISSING = true;
+
 const int   SWITCH_PIN        = 32;
 const int   SWITCH_RELAY_INDEX = 0;               // physical switch controls channel 1
 const int   SWITCH_ON_LEVEL   = LOW;               // switch L-L1 closed = ON (internal pull-up)
@@ -138,8 +143,8 @@ const unsigned long POLL_INTERVAL_MS = SERVER_TLS ? 5000 : 2000;  // how often t
 const unsigned long WIFI_RETRY_MS    = 5000;  // how often to retry WiFi
 const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
 const unsigned long WIFI_OFFLINE_LOG_MS     = 60000;  // how often to report a board that is still offline
-const unsigned long WIFI_RESCUE_AFTER_MS    = 120000; // offline this long -> brief rescue setup AP
-const unsigned long WIFI_RESCUE_WINDOW_MS   = 300000; // how long the rescue setup AP stays open
+const unsigned long WIFI_RESCUE_AFTER_MS    = 600000; // offline this long (network visible) -> rescue setup AP
+const unsigned long WIFI_SCAN_CACHE_MS      = 60000;  // how long a scan result is reused
 const unsigned long STATUS_REPORT_MS        = 30000;
 const unsigned long HTTP_TIMEOUT_MS         = 10000;
 // --------------------------------
@@ -170,6 +175,17 @@ String setupApSsid;
 Preferences prefs;
 WebServer setupServer(80);
 DNSServer dnsServer;
+
+int lastScanCount = -1;
+unsigned long lastScanMs = 0;
+bool lastScanFoundSaved = false;
+unsigned long lastCommandId = 0;
+
+// Forward declarations (the sketch is compiled in one file).
+bool savedNetworkVisible(bool forceScan = false);
+void retrySavedWiFi(unsigned long now, bool allowDisconnect = true);
+void startSetupAP(bool rescue = false);
+void stopSetupAP();
 
 int switchRawLevel = HIGH;
 int switchStableLevel = HIGH;
@@ -541,7 +557,7 @@ void handleSetupRoot() {
   page += htmlEscape(setupApSsid);
   page += F("</code> and enter your 2.4 GHz WiFi details.</p><form method='post' action='/save'><label for='ssid'>WiFi network name</label><input id='ssid' name='ssid' type='text' maxlength='32' required value='");
   page += htmlEscape(wifiSsid);
-  page += F("'><label for='password'>WiFi password</label><input id='password' name='password' type='password' maxlength='63' autocomplete='new-password'><button type='submit'>Save and connect</button></form><p>Use a <strong>2.4 GHz</strong> network - the ESP32 cannot see 5 GHz WiFi. Leave the password blank only for an open network. The board will reboot and join the new network; if this AP opened by itself as a rescue window it closes again in a few minutes when nothing is submitted.</p></main></body></html>");
+  page += F("'><label for='password'>WiFi password</label><input id='password' name='password' type='password' maxlength='63' autocomplete='new-password'><button type='submit'>Save and connect</button></form><p>Use a <strong>2.4 GHz</strong> network - the ESP32 cannot see 5 GHz WiFi. Leave the password blank only for an open network. The board will reboot and join the new network. If this AP opened by itself because the saved network was unreachable, it stays open until a network is joined, then closes automatically.</p></main></body></html>");
   setupServer.send(200, "text/html; charset=utf-8", page);
 }
 
@@ -582,7 +598,7 @@ void handleSetupNotFound() {
   setupServer.send(302, "text/plain", "");
 }
 
-void startSetupAP(bool rescue = false) {
+void startSetupAP(bool rescue) {
   if (setupMode) return;
 
   if (rescue) {
@@ -623,11 +639,9 @@ void startSetupAP(bool rescue = false) {
 
   if (rescue) {
     // The saved network is unusable (wrong network, wrong password, 5 GHz only...).
-    // Open the AP only long enough to enter another network, then go back to
-    // retrying the saved one. Credentials are kept until a new network is saved.
-    Serial.print("Rescue setup AP open for ");
-    Serial.print(WIFI_RESCUE_WINDOW_MS / 60000UL);
-    Serial.println(" minutes. Saved network kept.");
+    // The AP stays open until the board joins a network (the saved one coming
+    // back, or one you enter here), so there is never a timed-out wait.
+    Serial.println("Rescue setup AP open. Enter a 2.4 GHz network; saved network kept until then.");
   }
   Serial.print("Setup AP started: ");
   Serial.println(setupApSsid);
@@ -688,29 +702,47 @@ void connectWiFi() {
     Serial.print(WiFi.RSSI());
     Serial.println(" dBm");
   } else {
-    // Setup already happened, so do not jump into the setup AP: keep the saved
-    // network and let ensureWiFi() retry it until the router comes back.
     wifiDisconnectedSince = millis();
-    Serial.println("WiFi connection failed. Keeping the saved network and retrying (setup AP only on first setup).");
+    Serial.println("WiFi connection failed. Keeping the saved network and retrying.");
+
+    // A 5 GHz-only SSID (or a renamed router) never appears in a 2.4 GHz scan,
+    // so retrying is pointless. Open the setup AP immediately instead of making
+    // the user wait: it closes itself as soon as a network is joined.
+    if (RESCUE_AP_WHEN_SSID_MISSING && !savedNetworkVisible(true)) {
+      Serial.print("Saved network \"");
+      Serial.print(wifiSsid);
+      Serial.println("\" is not visible on 2.4 GHz. Opening the setup AP so another network can be entered.");
+      startSetupAP(true);
+    }
   }
 }
 
-// Looks for the saved SSID in a 2.4 GHz scan. A 5 GHz-only network never shows
-// up here, which is the usual reason an ESP32 "keeps waiting" forever.
-void reportSavedNetworkVisibility() {
-  if (WiFi.status() == WL_CONNECTED || wifiSsid.length() == 0) return;
+// Is the saved SSID present on 2.4 GHz? A 5 GHz-only network never shows up
+// here, which is the usual reason an ESP32 "keeps waiting" forever.
+bool savedNetworkVisible(bool forceScan) {
+  unsigned long now = millis();
+  if (!forceScan && lastScanCount >= 0 && now - lastScanMs < WIFI_SCAN_CACHE_MS) {
+    return lastScanFoundSaved;
+  }
 
   int found = WiFi.scanNetworks();
-  bool savedVisible = false;
-  if (found > 0) {
-    for (int i = 0; i < found; i++) {
-      if (WiFi.SSID(i) == wifiSsid) {
-        savedVisible = true;
-        break;
-      }
+  lastScanCount = found;
+  lastScanMs = now;
+  lastScanFoundSaved = false;
+  for (int i = 0; i < found; i++) {
+    if (WiFi.SSID(i) == wifiSsid) {
+      lastScanFoundSaved = true;
+      break;
     }
   }
   WiFi.scanDelete();
+  return lastScanFoundSaved;
+}
+
+void reportSavedNetworkVisibility() {
+  if (WiFi.status() == WL_CONNECTED || wifiSsid.length() == 0) return;
+
+  bool savedVisible = savedNetworkVisible(true);
 
   if (savedVisible) {
     Serial.print("\"");
@@ -723,11 +755,22 @@ void reportSavedNetworkVisibility() {
   }
 }
 
-void retrySavedWiFi(unsigned long now) {
+void retrySavedWiFi(unsigned long now, bool allowDisconnect) {
   if (now - lastWifiMs < WIFI_RETRY_MS) return;
   lastWifiMs = now;
-  WiFi.disconnect();
-  WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+
+  if (allowDisconnect) {
+    WiFi.disconnect();
+    WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+    return;
+  }
+
+  // While the rescue AP is open, only nudge an idle station: restarting the
+  // attempt every few seconds would keep aborting a connection in progress.
+  wl_status_t status = WiFi.status();
+  if (status == WL_DISCONNECTED || status == WL_NO_SSID_AVAIL || status == WL_CONNECT_FAILED) {
+    WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+  }
 }
 
 void ensureWiFi() {
@@ -748,10 +791,10 @@ void ensureWiFi() {
   unsigned long now = millis();
   if (wifiDisconnectedSince == 0) wifiDisconnectedSince = now;
 
-  // The saved network has been unreachable for a while (renamed router, wrong
-  // password, or an SSID the ESP32 cannot see such as a 5 GHz-only one). Open a
-  // temporary setup AP so another network can be entered without a USB cable;
-  // it closes itself and keeps the saved network until a new one is submitted.
+  // The saved network has been unreachable for a while (wrong password, router
+  // off). Open the setup AP so another network can be entered without a USB
+  // cable; it closes itself as soon as a network is joined and keeps the saved
+  // credentials until a new network is submitted.
   if (now - wifiDisconnectedSince >= WIFI_RESCUE_AFTER_MS) {
     startSetupAP(true);
     return;
@@ -769,10 +812,37 @@ void ensureWiFi() {
   retrySavedWiFi(now);
 }
 
+// The server re-sends a command until it is acked, and a reboot (set_wifi,
+// wifi_setup, wifi_off) can happen before the ack lands. Remembering the highest
+// command id in flash stops the board from repeating a command - especially one
+// that reboots it into setup mode - after it already ran once.
+void loadCommandCursor() {
+  prefs.begin("ha-cmd", true);
+  lastCommandId = prefs.getULong("last", 0);
+  prefs.end();
+}
+
+void markCommandHandled(int id) {
+  if ((unsigned long) id <= lastCommandId) return;
+  lastCommandId = (unsigned long) id;
+  prefs.begin("ha-cmd", false);
+  prefs.putULong("last", lastCommandId);
+  prefs.end();
+}
+
 void handleDeviceCommand(JsonObject command) {
   int id = command["id"] | 0;
   const char* name = command["command"] | "";
   if (id <= 0 || strlen(name) == 0) return;
+
+  if ((unsigned long) id <= lastCommandId) {
+    Serial.print("Command #");
+    Serial.print(id);
+    Serial.println(" already applied, re-acking to clear the queue.");
+    sendCommandAck(id, true, "already_applied");
+    return;
+  }
+  markCommandHandled(id);
 
   Serial.print("Command: ");
   Serial.print(name);
@@ -927,6 +997,7 @@ bool syncRelays() {
 
 void setup() {
   Serial.begin(115200);
+  loadCommandCursor();
   delay(200);
   Serial.println();
   Serial.println("HomeAutomation ESP32 starting...");
@@ -983,15 +1054,13 @@ void loop() {
 
     if (setupModeRescue) {
       if (WiFi.status() == WL_CONNECTED) {
-        Serial.println("Saved network is back. Closing the rescue setup AP.");
+        Serial.println("Network joined. Closing the rescue setup AP.");
         stopSetupAP();
         return;
       }
-      retrySavedWiFi(millis());
-      if (millis() - lastSetupRequestMs >= WIFI_RESCUE_WINDOW_MS) {
-        stopSetupAP();
-        return;
-      }
+      // Keep trying the saved network while the AP is open; it closes itself
+      // the moment a network is joined, so there is no timed-out wait.
+      retrySavedWiFi(millis(), false);
     }
 
     delay(5);

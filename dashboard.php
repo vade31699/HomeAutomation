@@ -741,7 +741,7 @@ $setupApPassword = 'homeautomation';
                     </form>
                 </div>
 
-                <p class="admin-muted" style="margin-top:12px;">If the board is offline, join <code><?= ha_escape($setupApSsid) ?></code> with password <code><?= ha_escape($setupApPassword) ?></code>, then open <code>http://192.168.4.1</code>. Changing WiFi takes up to 20 seconds. If the saved network stops working the board keeps retrying it instead of going back to setup; after about 2 minutes offline it opens the setup AP again for 5 minutes as a rescue window, so you can enter another network. That window closes itself and keeps the saved network unless you submit a new one. Always use a 2.4 GHz network — the ESP32 cannot see 5 GHz WiFi.</p>
+                <p class="admin-muted" style="margin-top:12px;">If the board is offline, join <code><?= ha_escape($setupApSsid) ?></code> with password <code><?= ha_escape($setupApPassword) ?></code>, then open <code>http://192.168.4.1</code>. Changing WiFi takes up to 20 seconds. If the saved network is not visible on 2.4 GHz (for example a 5 GHz-only SSID) the board opens the setup AP right away; otherwise it keeps retrying the saved network and only opens the AP after 10 minutes offline. The AP stays open until a network is joined, then closes itself. Always use a 2.4 GHz network — the ESP32 cannot see 5 GHz WiFi.</p>
             <?php endif; ?>
         </div>
     </div>
