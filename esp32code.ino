@@ -339,6 +339,14 @@ void handlePhysicalSwitch() {
 WiFiClient plainClient;
 WiFiClientSecure secureClient;
 
+// ESP32 core 3.x changed HTTPClient::begin() to take NetworkClient& instead of
+// the older Client&, so pick the right base type for the installed core.
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+typedef NetworkClient HaClient;
+#else
+typedef Client HaClient;
+#endif
+
 // Without a server address there is nothing to poll, so say so once instead of
 // hammering DNS with an empty hostname.
 bool serverConfigured() {
@@ -353,7 +361,7 @@ bool serverConfigured() {
 }
 
 // Opens the connection to the app and returns the client to use (null on failure).
-Client* openServerConnection() {
+HaClient* openServerConnection() {
   if (SERVER_TLS) {
     secureClient.stop();
     secureClient.setCACert(ROOT_CA);
@@ -377,7 +385,7 @@ void closeServerConnection() {
   secureClient.stop();
 }
 
-bool beginServerRequest(HTTPClient& http, Client* client, const String& path) {
+bool beginServerRequest(HTTPClient& http, HaClient* client, const String& path) {
   if (client == nullptr) return false;
 
   http.setTimeout(HTTP_TIMEOUT_MS);
@@ -391,7 +399,7 @@ bool beginServerRequest(HTTPClient& http, Client* client, const String& path) {
 int postDevicePayload(const String& payload) {
   if (!serverConfigured()) return -3;
 
-  Client* client = openServerConnection();
+  HaClient* client = openServerConnection();
   if (client == nullptr) {
     return -1;
   }
@@ -707,7 +715,7 @@ bool syncRelays() {
 
   String path = String(SERVER_PATH) + "?code=" + DEVICE_CODE + "&key=" + DEVICE_KEY + "&poll=1";
 
-  Client* client = openServerConnection();
+  HaClient* client = openServerConnection();
   if (client == nullptr) {
     Serial.print("Connect failed: ");
     Serial.print(SERVER_HOST);
