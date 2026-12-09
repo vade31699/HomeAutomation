@@ -2,6 +2,12 @@
     Require all denied
 </FilesMatch>
 
+# Never serve the firmware or database scripts: the sketch contains DEVICE_KEY,
+# and letting it download over HTTP would hand out control of the relay board.
+<FilesMatch "\.(ino|sql|pem|md|log|ini)$">
+    Require all denied
+</FilesMatch>
+
 # When the app is hosted on a public domain, force HTTPS so the device API key
 # is never sent in clear text. Local access (XAMPP, localhost, 192.168.x.x,
 # 10.x.x.x) stays on plain HTTP so the ESP32 can still reach the PC at home.
