@@ -1,0 +1,6 @@
+# Secrets come from Render environment variables, not from a baked .env file.
+.env
+.git
+.gitignore
+Dockerfile
+.dockerignore

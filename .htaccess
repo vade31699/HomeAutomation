@@ -1,0 +1,19 @@
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
+
+# When the app is hosted on a public domain, force HTTPS so the device API key
+# is never sent in clear text. Local access (XAMPP, localhost, 192.168.x.x,
+# 10.x.x.x) stays on plain HTTP so the ESP32 can still reach the PC at home.
+# On a host that does not read .htaccess (nginx), enable "force HTTPS" in the
+# control panel instead.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{HTTPS} off
+    RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
+    RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1|192\.168\.[0-9]+\.[0-9]+|10\.[0-9]+\.[0-9]+\.[0-9]+|\[::1\])(:[0-9]+)?$ [NC]
+    # The device API is never redirected: a 301 would turn the board's POST into
+    # a GET and the command ack would be lost.
+    RewriteCond %{REQUEST_URI} !^/api/ [NC]
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
+</IfModule>
