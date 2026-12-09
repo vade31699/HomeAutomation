@@ -597,7 +597,11 @@ void startSetupAP(bool rescue = false) {
   setupApSsid = String("HomeAutomation-") + DEVICE_CODE;
   bool apStarted = WiFi.softAP(setupApSsid.c_str(), SETUP_AP_PASSWORD);
   if (!apStarted) {
-    Serial.println("Setup AP failed to start.");
+    Serial.println("Setup AP failed to start. Will try again later.");
+    if (rescue) {
+      WiFi.mode(WIFI_STA);
+      wifiDisconnectedSince = millis();   // wait another rescue interval before retrying
+    }
     return;
   }
 
