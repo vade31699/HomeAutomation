@@ -138,6 +138,8 @@ const unsigned long POLL_INTERVAL_MS = SERVER_TLS ? 5000 : 2000;  // how often t
 const unsigned long WIFI_RETRY_MS    = 5000;  // how often to retry WiFi
 const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
 const unsigned long WIFI_OFFLINE_LOG_MS     = 60000;  // how often to report a board that is still offline
+const unsigned long WIFI_RESCUE_AFTER_MS    = 120000; // offline this long -> brief rescue setup AP
+const unsigned long WIFI_RESCUE_WINDOW_MS   = 300000; // how long the rescue setup AP stays open
 const unsigned long STATUS_REPORT_MS        = 30000;
 const unsigned long HTTP_TIMEOUT_MS         = 10000;
 // --------------------------------
@@ -155,6 +157,10 @@ bool diagReported = false;
 bool initialStatePrinted = false;
 bool wifiStatusDirty = true;
 bool setupMode = false;
+bool setupModeRescue = false;          // true when the AP is only a temporary rescue window
+bool setupHandlersReady = false;
+unsigned long setupModeStartedMs = 0;
+unsigned long lastSetupRequestMs = 0;
 
 String wifiSsid;
 String wifiPassword;
@@ -528,17 +534,19 @@ void sendSetupMessage(const String& title, const String& message) {
 }
 
 void handleSetupRoot() {
+  lastSetupRequestMs = millis();
   String page = F("<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>HomeAutomation WiFi setup</title><style>*{box-sizing:border-box}body{font-family:system-ui,sans-serif;background:#071120;color:#e5edf8;margin:0;padding:24px}main{max-width:480px;margin:0 auto;background:#0f1d33;border:1px solid #243b5a;border-radius:16px;padding:24px}h1{font-size:1.5rem;margin:0 0 6px}p{line-height:1.55;color:#b8c7dc}label{display:block;font-size:.8rem;text-transform:uppercase;letter-spacing:.08em;color:#93a8c4;margin:18px 0 6px}input{width:100%;padding:13px 14px;border-radius:10px;border:1px solid #2c4669;background:#081528;color:#f8fafc;font-size:1rem}button{width:100%;margin-top:20px;padding:14px;border:0;border-radius:10px;background:#2563eb;color:white;font-size:1rem;font-weight:700}code{color:#93c5fd}</style></head><body><main><h1>WiFi setup</h1><p>Board <code>");
   page += htmlEscape(String(DEVICE_CODE));
   page += F("</code> is in setup mode. Join <code>");
   page += htmlEscape(setupApSsid);
   page += F("</code> and enter your 2.4 GHz WiFi details.</p><form method='post' action='/save'><label for='ssid'>WiFi network name</label><input id='ssid' name='ssid' type='text' maxlength='32' required value='");
   page += htmlEscape(wifiSsid);
-  page += F("'><label for='password'>WiFi password</label><input id='password' name='password' type='password' maxlength='63' autocomplete='new-password'><button type='submit'>Save and connect</button></form><p>Leave the password blank only for an open network. The board will reboot and join the new network.</p></main></body></html>");
+  page += F("'><label for='password'>WiFi password</label><input id='password' name='password' type='password' maxlength='63' autocomplete='new-password'><button type='submit'>Save and connect</button></form><p>Use a <strong>2.4 GHz</strong> network - the ESP32 cannot see 5 GHz WiFi. Leave the password blank only for an open network. The board will reboot and join the new network; if this AP opened by itself as a rescue window it closes again in a few minutes when nothing is submitted.</p></main></body></html>");
   setupServer.send(200, "text/html; charset=utf-8", page);
 }
 
 void handleSetupSave() {
+  lastSetupRequestMs = millis();
   if (!setupServer.hasArg("ssid")) {
     sendSetupMessage("Missing network", "Enter a WiFi network name.");
     return;
@@ -568,17 +576,24 @@ void handleSetupSave() {
 }
 
 void handleSetupNotFound() {
+  lastSetupRequestMs = millis();
   String location = String("http://") + WiFi.softAPIP().toString() + "/";
   setupServer.sendHeader("Location", location, true);
   setupServer.send(302, "text/plain", "");
 }
 
-void startSetupAP() {
+void startSetupAP(bool rescue = false) {
   if (setupMode) return;
 
-  WiFi.disconnect(true);
-  delay(100);
-  WiFi.mode(WIFI_AP);
+  if (rescue) {
+    // Keep the station side alive so the board still reconnects on its own while
+    // the rescue AP is open, and close the AP if the saved network comes back.
+    WiFi.mode(WIFI_AP_STA);
+  } else {
+    WiFi.disconnect(true);
+    delay(100);
+    WiFi.mode(WIFI_AP);
+  }
   setupApSsid = String("HomeAutomation-") + DEVICE_CODE;
   bool apStarted = WiFi.softAP(setupApSsid.c_str(), SETUP_AP_PASSWORD);
   if (!apStarted) {
@@ -588,19 +603,51 @@ void startSetupAP() {
 
   delay(200);
   dnsServer.start(53, "*", WiFi.softAPIP());
-  setupServer.on("/", HTTP_GET, handleSetupRoot);
-  setupServer.on("/save", HTTP_POST, handleSetupSave);
-  setupServer.onNotFound(handleSetupNotFound);
+  if (!setupHandlersReady) {          // register once: the AP can open again later
+    setupServer.on("/", HTTP_GET, handleSetupRoot);
+    setupServer.on("/save", HTTP_POST, handleSetupSave);
+    setupServer.onNotFound(handleSetupNotFound);
+    setupHandlersReady = true;
+  }
   setupServer.begin();
 
   setupMode = true;
+  setupModeRescue = rescue;
+  setupModeStartedMs = millis();
+  lastSetupRequestMs = setupModeStartedMs;
   wifiStatusDirty = true;
+
+  if (rescue) {
+    // The saved network is unusable (wrong network, wrong password, 5 GHz only...).
+    // Open the AP only long enough to enter another network, then go back to
+    // retrying the saved one. Credentials are kept until a new network is saved.
+    Serial.print("Rescue setup AP open for ");
+    Serial.print(WIFI_RESCUE_WINDOW_MS / 60000UL);
+    Serial.println(" minutes. Saved network kept.");
+  }
   Serial.print("Setup AP started: ");
   Serial.println(setupApSsid);
   Serial.print("Setup password: ");
   Serial.println(SETUP_AP_PASSWORD);
   Serial.print("Setup URL: http://");
   Serial.println(WiFi.softAPIP());
+}
+
+void stopSetupAP() {
+  if (!setupMode) return;
+
+  setupServer.stop();
+  dnsServer.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+
+  setupMode = false;
+  setupModeRescue = false;
+  wifiStatusDirty = true;
+  wifiDisconnectedSince = millis();
+  lastWifiOfflineLogMs = millis();
+  lastWifiMs = 0;
+  Serial.println("Rescue setup AP closed. Still waiting for the saved network.");
 }
 
 void connectWiFi() {
@@ -637,11 +684,46 @@ void connectWiFi() {
     Serial.print(WiFi.RSSI());
     Serial.println(" dBm");
   } else {
-    // Setup already happened, so do not reopen the setup AP: keep the saved
+    // Setup already happened, so do not jump into the setup AP: keep the saved
     // network and let ensureWiFi() retry it until the router comes back.
     wifiDisconnectedSince = millis();
     Serial.println("WiFi connection failed. Keeping the saved network and retrying (setup AP only on first setup).");
   }
+}
+
+// Looks for the saved SSID in a 2.4 GHz scan. A 5 GHz-only network never shows
+// up here, which is the usual reason an ESP32 "keeps waiting" forever.
+void reportSavedNetworkVisibility() {
+  if (WiFi.status() == WL_CONNECTED || wifiSsid.length() == 0) return;
+
+  int found = WiFi.scanNetworks();
+  bool savedVisible = false;
+  if (found > 0) {
+    for (int i = 0; i < found; i++) {
+      if (WiFi.SSID(i) == wifiSsid) {
+        savedVisible = true;
+        break;
+      }
+    }
+  }
+  WiFi.scanDelete();
+
+  if (savedVisible) {
+    Serial.print("\"");
+    Serial.print(wifiSsid);
+    Serial.println("\" is visible on 2.4 GHz, so the password or router may be the problem.");
+  } else {
+    Serial.print("WARNING: \"");
+    Serial.print(wifiSsid);
+    Serial.println("\" is not visible on 2.4 GHz. Use a 2.4 GHz network, or join the setup AP and enter one.");
+  }
+}
+
+void retrySavedWiFi(unsigned long now) {
+  if (now - lastWifiMs < WIFI_RETRY_MS) return;
+  lastWifiMs = now;
+  WiFi.disconnect();
+  WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
 }
 
 void ensureWiFi() {
@@ -656,12 +738,20 @@ void ensureWiFi() {
     return;
   }
 
-  // The setup AP is only for a board that was never configured, or one the user
-  // deliberately sent back to setup (serial "setup"/"resetwifi", or the
-  // dashboard's setup/off command). A configured board never reopens it: it
-  // waits for the saved network and keeps retrying however long it takes.
+  // A configured board never goes back to full setup on its own: it waits for
+  // the saved network and keeps retrying. Only after a long outage does it open
+  // the temporary rescue AP (see below), which closes itself again.
   unsigned long now = millis();
   if (wifiDisconnectedSince == 0) wifiDisconnectedSince = now;
+
+  // The saved network has been unreachable for a while (renamed router, wrong
+  // password, or an SSID the ESP32 cannot see such as a 5 GHz-only one). Open a
+  // temporary setup AP so another network can be entered without a USB cable;
+  // it closes itself and keeps the saved network until a new one is submitted.
+  if (now - wifiDisconnectedSince >= WIFI_RESCUE_AFTER_MS) {
+    startSetupAP(true);
+    return;
+  }
 
   if (now - lastWifiOfflineLogMs >= WIFI_OFFLINE_LOG_MS) {
     lastWifiOfflineLogMs = now;
@@ -669,12 +759,10 @@ void ensureWiFi() {
     Serial.print((now - wifiDisconnectedSince) / 1000UL);
     Serial.print("s, waiting for ");
     Serial.println(wifiSsid);
+    reportSavedNetworkVisibility();
   }
 
-  if (now - lastWifiMs < WIFI_RETRY_MS) return;
-  lastWifiMs = now;
-  WiFi.disconnect();
-  WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
+  retrySavedWiFi(now);
 }
 
 void handleDeviceCommand(JsonObject command) {
@@ -888,6 +976,20 @@ void loop() {
   if (setupMode) {
     dnsServer.processNextRequest();
     setupServer.handleClient();
+
+    if (setupModeRescue) {
+      if (WiFi.status() == WL_CONNECTED) {
+        Serial.println("Saved network is back. Closing the rescue setup AP.");
+        stopSetupAP();
+        return;
+      }
+      retrySavedWiFi(millis());
+      if (millis() - lastSetupRequestMs >= WIFI_RESCUE_WINDOW_MS) {
+        stopSetupAP();
+        return;
+      }
+    }
+
     delay(5);
     return;
   }
