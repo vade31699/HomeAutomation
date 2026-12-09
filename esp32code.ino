@@ -20,6 +20,13 @@
  * Runs against the hosted site over HTTPS, so the board works on any WiFi and
  * the phone can control it from a different network or mobile data.
  * Set SERVER_HOST below to your deployed URL before flashing.
+ *
+ * Setup AP ("HomeAutomation-A001", password "homeautomation") only appears on a
+ * board that was never configured, or when you ask for it (serial "setup" or
+ * "resetwifi", or the dashboard's Start setup mode / Turn WiFi off). Once a
+ * network is saved the board never reopens the AP on its own: if WiFi drops it
+ * keeps retrying the saved network until the router is back, and it accepts a
+ * new network from the dashboard when it is online.
  */
 
 #include <WiFi.h>
@@ -130,7 +137,7 @@ const unsigned long PHYSICAL_REPORT_RETRY_MS = 2000;
 const unsigned long POLL_INTERVAL_MS = SERVER_TLS ? 5000 : 2000;  // how often to sync with the app
 const unsigned long WIFI_RETRY_MS    = 5000;  // how often to retry WiFi
 const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
-const unsigned long WIFI_FALLBACK_AP_MS     = 20000;
+const unsigned long WIFI_OFFLINE_LOG_MS     = 60000;  // how often to report a board that is still offline
 const unsigned long STATUS_REPORT_MS        = 30000;
 const unsigned long HTTP_TIMEOUT_MS         = 10000;
 // --------------------------------
@@ -139,6 +146,7 @@ const int RELAY_COUNT = 4;
 bool relayState[RELAY_COUNT] = {false, false, false, false};
 unsigned long lastPollMs = 0;
 unsigned long lastWifiMs = 0;
+unsigned long lastWifiOfflineLogMs = 0;
 unsigned long lastStatusReportMs = 0;
 unsigned long wifiDisconnectedSince = 0;
 bool haveFirstSync = false;
@@ -599,7 +607,7 @@ void connectWiFi() {
   loadWifiSettings();
 
   if (!wifiEnabled || wifiSsid.length() == 0) {
-    Serial.println("No saved WiFi. Starting setup AP.");
+    Serial.println(wifiEnabled ? "No saved WiFi yet. Starting setup AP." : "WiFi is turned off. Starting setup AP.");
     startSetupAP();
     return;
   }
@@ -629,8 +637,10 @@ void connectWiFi() {
     Serial.print(WiFi.RSSI());
     Serial.println(" dBm");
   } else {
-    Serial.println("WiFi connection failed. Starting setup AP.");
-    startSetupAP();
+    // Setup already happened, so do not reopen the setup AP: keep the saved
+    // network and let ensureWiFi() retry it until the router comes back.
+    wifiDisconnectedSince = millis();
+    Serial.println("WiFi connection failed. Keeping the saved network and retrying (setup AP only on first setup).");
   }
 }
 
@@ -646,17 +656,23 @@ void ensureWiFi() {
     return;
   }
 
+  // The setup AP is only for a board that was never configured, or one the user
+  // deliberately sent back to setup (serial "setup"/"resetwifi", or the
+  // dashboard's setup/off command). A configured board never reopens it: it
+  // waits for the saved network and keeps retrying however long it takes.
   unsigned long now = millis();
   if (wifiDisconnectedSince == 0) wifiDisconnectedSince = now;
-  if (now - wifiDisconnectedSince >= WIFI_FALLBACK_AP_MS) {
-    Serial.println("WiFi stayed disconnected. Starting setup AP.");
-    startSetupAP();
-    return;
+
+  if (now - lastWifiOfflineLogMs >= WIFI_OFFLINE_LOG_MS) {
+    lastWifiOfflineLogMs = now;
+    Serial.print("WiFi offline for ");
+    Serial.print((now - wifiDisconnectedSince) / 1000UL);
+    Serial.print("s, waiting for ");
+    Serial.println(wifiSsid);
   }
 
   if (now - lastWifiMs < WIFI_RETRY_MS) return;
   lastWifiMs = now;
-  Serial.println("WiFi not connected, retrying...");
   WiFi.disconnect();
   WiFi.begin(wifiSsid.c_str(), wifiPassword.c_str());
 }

@@ -741,7 +741,7 @@ $setupApPassword = 'homeautomation';
                     </form>
                 </div>
 
-                <p class="admin-muted" style="margin-top:12px;">If the board is offline, join <code><?= ha_escape($setupApSsid) ?></code> with password <code><?= ha_escape($setupApPassword) ?></code>, then open <code>http://192.168.4.1</code>. Changing WiFi can take up to 20 seconds; if the new network fails, the board starts its setup AP.</p>
+                <p class="admin-muted" style="margin-top:12px;">If the board is offline, join <code><?= ha_escape($setupApSsid) ?></code> with password <code><?= ha_escape($setupApPassword) ?></code>, then open <code>http://192.168.4.1</code>. Changing WiFi takes up to 20 seconds. The setup AP only opens on a board that was never configured or that you sent back to setup mode — if the saved network drops, the board waits and keeps retrying it instead of reopening the AP.</p>
             <?php endif; ?>
         </div>
     </div>
