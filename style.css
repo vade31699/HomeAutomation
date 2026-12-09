@@ -1119,6 +1119,7 @@ html.skip-page-loader .page-loader {
 .qa-modal .qa-form__actions .button { width: auto; min-width: 140px; }
 .qa-modal .qa-form__actions .button[type="button"] { background: rgba(255,255,255,.04); border: 1px solid rgba(148,163,184,.16); box-shadow: none; color: #dbe7f5; }
 .qa-modal .qa-form__actions .button[type="button"]::before { display: none; }
+.wifi-modal .qa-modal__panel { width: min(100%, 520px); }
 body.qa-modal-open { overflow: hidden; }
 @media (max-width: 720px) {
     .qa-modal { padding: 12px; align-items: flex-end; }

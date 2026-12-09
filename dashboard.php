@@ -593,12 +593,16 @@ $setupApPassword = 'homeautomation';
                 <div class="dash-side">
                     <section class="dash-card" aria-label="Device setup">
                         <div class="dash-card__head">
-                            <div><p class="eyebrow">Hardware</p><h2>Device setup</h2></div>
-                            <?php if ($deviceCode === null): ?>
-                                <span class="admin-pill admin-pill--off">Not linked</span>
-                            <?php else: ?>
-                                <span class="admin-pill <?= $deviceOnline ? 'admin-pill--ok' : 'admin-pill--off' ?>" data-device-online-pill><?= $deviceOnline ? 'Online' : 'Offline' ?></span>
-                            <?php endif; ?>
+                            <div style="display:flex;align-items:center;gap:8px;">
+                                <?php if ($deviceCode !== null): ?>
+                                    <button class="qa-add-btn" type="button" id="wifi-modal-open" aria-label="WiFi connection" title="WiFi connection" aria-haspopup="dialog" aria-controls="wifi-modal"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.6 8.6a14.5 14.5 0 0 1 18.8 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M5.9 12.3a9.5 9.5 0 0 1 12.2 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M9.1 15.9a5.2 5.2 0 0 1 5.8 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="19.4" r="1.35" fill="currentColor"/></svg></button>
+                                <?php endif; ?>
+                                <?php if ($deviceCode === null): ?>
+                                    <span class="admin-pill admin-pill--off">Not linked</span>
+                                <?php else: ?>
+                                    <span class="admin-pill <?= $deviceOnline ? 'admin-pill--ok' : 'admin-pill--off' ?>" data-device-online-pill><?= $deviceOnline ? 'Online' : 'Offline' ?></span>
+                                <?php endif; ?>
+                            </div>
                         </div>
                         <?php if ($deviceCode === null): ?>
                             <div class="empty-devices"><p>No relay board linked yet.</p></div>
@@ -622,67 +626,6 @@ $setupApPassword = 'homeautomation';
                                 </div>
                             </div>
                             <p class="admin-muted" style="margin-top:12px;">Put these values into <code>esp32code.ino</code> (DEVICE_CODE and DEVICE_KEY).</p>
-                        <?php endif; ?>
-                    </section>
-
-                    <section class="dash-card" aria-label="WiFi connection">
-                        <div class="dash-card__head">
-                            <div><p class="eyebrow">Network</p><h2>WiFi connection</h2></div>
-                            <span class="admin-pill <?= ha_escape($wifiStatusClass) ?>" data-wifi-pill><?= ha_escape($wifiStatusLabel) ?></span>
-                        </div>
-                        <?php if ($wifiNoticeMessage !== ''): ?>
-                            <div class="alert" role="status" style="margin-bottom:14px;"><span><?= ha_escape($wifiNoticeMessage) ?></span></div>
-                        <?php endif; ?>
-                        <?php if ($deviceCode === null): ?>
-                            <div class="empty-devices"><p>Link a relay board before configuring WiFi.</p></div>
-                        <?php else: ?>
-                            <div style="display:grid;gap:10px;margin-bottom:14px;">
-                                <div style="display:flex;justify-content:space-between;gap:12px;">
-                                    <span class="admin-muted">Network</span>
-                                    <strong data-wifi-ssid><?= ha_escape($wifiSsidDisplay) ?></strong>
-                                </div>
-                                <div style="display:flex;justify-content:space-between;gap:12px;">
-                                    <span class="admin-muted">IP address</span>
-                                    <strong data-wifi-ip><?= ha_escape($wifiIpDisplay) ?></strong>
-                                </div>
-                                <div style="display:flex;justify-content:space-between;gap:12px;">
-                                    <span class="admin-muted">Signal</span>
-                                    <strong data-wifi-rssi><?= ha_escape($wifiRssiDisplay) ?></strong>
-                                </div>
-                                <div style="display:flex;justify-content:space-between;gap:12px;">
-                                    <span class="admin-muted">Mode</span>
-                                    <strong data-wifi-mode><?= $deviceCode['wifi_mode'] !== null ? ha_escape($deviceCode['wifi_mode']) : 'Not reported' ?></strong>
-                                </div>
-                            </div>
-
-                            <form method="post" action="dashboard.php" style="display:grid;gap:10px;">
-                                <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
-                                <input type="hidden" name="action" value="wifi_save">
-                                <div class="field">
-                                    <input id="wifi_ssid" name="wifi_ssid" type="text" placeholder=" " maxlength="32" required value="<?= ha_escape($deviceCode['wifi_ssid'] ?? '') ?>">
-                                    <label for="wifi_ssid">WiFi network name</label>
-                                </div>
-                                <div class="field">
-                                    <input id="wifi_password" name="wifi_password" type="password" placeholder=" " maxlength="63" autocomplete="new-password">
-                                    <label for="wifi_password">WiFi password</label>
-                                </div>
-                                <button class="button" type="submit"><span>Save &amp; connect</span></button>
-                            </form>
-
-                            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
-                                <form method="post" action="dashboard.php">
-                                    <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
-                                    <input type="hidden" name="action" value="wifi_setup">
-                                    <button class="button button--ghost" type="submit"><span>Start setup mode</span></button>
-                                </form>
-                                <form method="post" action="dashboard.php" onsubmit="return confirm('Turn WiFi off? The board will restart into setup AP mode and will not be reachable from this dashboard until reconfigured.');">
-                                    <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
-                                    <input type="hidden" name="action" value="wifi_off">
-                                    <button class="button button--ghost" type="submit"><span>Turn WiFi off</span></button>
-                                </form>
-                            </div>
-
-                            <p class="admin-muted" style="margin-top:12px;">If the board is offline, join <code><?= ha_escape($setupApSsid) ?></code> with password <code><?= ha_escape($setupApPassword) ?></code>, then open <code>http://192.168.4.1</code>. Changing WiFi can take up to 20 seconds; if the new network fails, the board starts its setup AP.</p>
                         <?php endif; ?>
                     </section>
 
@@ -735,6 +678,100 @@ $setupApPassword = 'homeautomation';
         </main>
     </div>
 
+    <div class="qa-modal wifi-modal" id="wifi-modal" role="dialog" aria-modal="true" aria-labelledby="wifi-modal-title" aria-hidden="true">
+        <div class="qa-modal__backdrop" data-wifi-modal-close></div>
+        <div class="qa-modal__panel" role="document">
+            <div class="qa-modal__head">
+                <div><p class="eyebrow">Network</p><h2 id="wifi-modal-title">WiFi connection</h2></div>
+                <button class="qa-modal__close" type="button" data-wifi-modal-close aria-label="Close"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+            </div>
+            <?php if ($wifiNoticeMessage !== ''): ?>
+                <div class="alert" role="status" style="margin-bottom:14px;"><span><?= ha_escape($wifiNoticeMessage) ?></span></div>
+            <?php endif; ?>
+            <?php if ($deviceCode === null): ?>
+                <div class="empty-devices"><p>Link a relay board before configuring WiFi.</p></div>
+            <?php else: ?>
+                <div style="display:grid;gap:10px;margin-bottom:16px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+                        <span class="admin-muted">Status</span>
+                        <span class="admin-pill <?= ha_escape($wifiStatusClass) ?>" data-wifi-pill><?= ha_escape($wifiStatusLabel) ?></span>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;gap:12px;">
+                        <span class="admin-muted">Network</span>
+                        <strong data-wifi-ssid><?= ha_escape($wifiSsidDisplay) ?></strong>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;gap:12px;">
+                        <span class="admin-muted">IP address</span>
+                        <strong data-wifi-ip><?= ha_escape($wifiIpDisplay) ?></strong>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;gap:12px;">
+                        <span class="admin-muted">Signal</span>
+                        <strong data-wifi-rssi><?= ha_escape($wifiRssiDisplay) ?></strong>
+                    </div>
+                    <div style="display:flex;justify-content:space-between;gap:12px;">
+                        <span class="admin-muted">Mode</span>
+                        <strong data-wifi-mode><?= $deviceCode['wifi_mode'] !== null ? ha_escape($deviceCode['wifi_mode']) : 'Not reported' ?></strong>
+                    </div>
+                </div>
+
+                <form method="post" action="dashboard.php" style="display:grid;gap:10px;">
+                    <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                    <input type="hidden" name="action" value="wifi_save">
+                    <div class="field">
+                        <input id="wifi_ssid" name="wifi_ssid" type="text" placeholder=" " maxlength="32" required value="<?= ha_escape($deviceCode['wifi_ssid'] ?? '') ?>">
+                        <label for="wifi_ssid">WiFi network name</label>
+                    </div>
+                    <div class="field">
+                        <input id="wifi_password" name="wifi_password" type="password" placeholder=" " maxlength="63" autocomplete="new-password">
+                        <label for="wifi_password">WiFi password</label>
+                    </div>
+                    <button class="button" type="submit"><span>Save &amp; connect</span></button>
+                </form>
+
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+                    <form method="post" action="dashboard.php">
+                        <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                        <input type="hidden" name="action" value="wifi_setup">
+                        <button class="button button--ghost" type="submit"><span>Start setup mode</span></button>
+                    </form>
+                    <form method="post" action="dashboard.php" onsubmit="return confirm('Turn WiFi off? The board will restart into setup AP mode and will not be reachable from this dashboard until reconfigured.');">
+                        <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                        <input type="hidden" name="action" value="wifi_off">
+                        <button class="button button--ghost" type="submit"><span>Turn WiFi off</span></button>
+                    </form>
+                </div>
+
+                <p class="admin-muted" style="margin-top:12px;">If the board is offline, join <code><?= ha_escape($setupApSsid) ?></code> with password <code><?= ha_escape($setupApPassword) ?></code>, then open <code>http://192.168.4.1</code>. Changing WiFi can take up to 20 seconds; if the new network fails, the board starts its setup AP.</p>
+            <?php endif; ?>
+        </div>
+    </div>
+
+    <script>
+        (() => {
+            const modal = document.getElementById('wifi-modal');
+            const openBtn = document.getElementById('wifi-modal-open');
+            if (!modal || !openBtn) return;
+            const openWifiModal = () => {
+                modal.classList.add('is-open');
+                modal.setAttribute('aria-hidden', 'false');
+                document.body.classList.add('qa-modal-open');
+                setTimeout(() => modal.querySelector('input[name="wifi_ssid"]')?.focus(), 60);
+            };
+            const closeWifiModal = () => {
+                modal.classList.remove('is-open');
+                modal.setAttribute('aria-hidden', 'true');
+                document.body.classList.remove('qa-modal-open');
+                openBtn.focus();
+            };
+            openBtn.addEventListener('click', openWifiModal);
+            modal.querySelectorAll('[data-wifi-modal-close]').forEach((el) => el.addEventListener('click', closeWifiModal));
+            document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && modal.classList.contains('is-open')) closeWifiModal(); });
+
+            // Opened right after a WiFi action so the queued/saved result is visible.
+            const params = new URLSearchParams(window.location.search);
+            if (params.has('wifi')) openWifiModal();
+        })();
+    </script>
     <script>
         (() => {
             const loader = document.getElementById('page-loader');
