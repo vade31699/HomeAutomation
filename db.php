@@ -61,16 +61,28 @@ function ha_db(): PDO
 
     ha_load_env(__DIR__ . DIRECTORY_SEPARATOR . '.env');
 
-    $host = ha_env('TIDB_HOST');
-    $port = ha_env('TIDB_PORT', '4000');
-    $db = ha_env('TIDB_DATABASE');
-    $user = ha_env('TIDB_USER');
-    $password = ha_env('TIDB_PASSWORD');
-    $sslCa = ha_env('TIDB_SSL_CA');
-    $sslVerify = ha_env('TIDB_SSL_VERIFY', '1') !== '0';
+    // Accept two naming styles so a host's env vars work whether they were
+    // entered as TIDB_* (this project's .env) or DB_* (used by hosting panels).
+    $env = static function (array $keys, string $default = ''): string {
+        foreach ($keys as $key) {
+            $value = ha_env($key);
+            if ($value !== '') {
+                return $value;
+            }
+        }
+        return $default;
+    };
+
+    $host = $env(['TIDB_HOST', 'DB_HOST']);
+    $port = $env(['TIDB_PORT', 'DB_PORT'], '4000');
+    $db = $env(['TIDB_DATABASE', 'DB_NAME', 'DB_DATABASE']);
+    $user = $env(['TIDB_USER', 'DB_USER']);
+    $password = $env(['TIDB_PASSWORD', 'DB_PASS', 'DB_PASSWORD']);
+    $sslCa = $env(['TIDB_SSL_CA', 'DB_SSL_CA']);
+    $sslVerify = $env(['TIDB_SSL_VERIFY', 'DB_SSL_VERIFY'], '1') !== '0';
 
     if ($host === '' || $db === '' || $user === '') {
-        throw new RuntimeException('Database is not configured. Set TIDB_HOST, TIDB_DATABASE, TIDB_USER, and TIDB_PASSWORD in .env.');
+        throw new RuntimeException('Database is not configured. Set TIDB_HOST/TIDB_DATABASE/TIDB_USER/TIDB_PASSWORD (or DB_HOST/DB_NAME/DB_USER/DB_PASS) in the environment or .env.');
     }
 
     $dsn = sprintf('mysql:host=%s;port=%s;dbname=%s;charset=utf8mb4', $host, $port, $db);
@@ -110,7 +122,7 @@ function ha_db(): PDO
     }
 
     if ($sslCa !== '' && $caPath !== $caCandidates[0]) {
-        error_log('[db:ssl] TIDB_SSL_CA is not a readable file here, ignoring it and falling back to "' . ($caPath !== '' ? $caPath : 'no CA bundle') . '"');
+        error_log('[db:ssl] the configured SSL CA path is not a readable file here, ignoring it and falling back to "' . ($caPath !== '' ? $caPath : 'no CA bundle') . '"');
     }
 
     if ($caPath !== '') {
