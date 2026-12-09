@@ -75,9 +75,9 @@ function ha_db(): PDO
 
     $host = $env(['TIDB_HOST', 'DB_HOST']);
     $port = $env(['TIDB_PORT', 'DB_PORT'], '4000');
-    $db = $env(['TIDB_DATABASE', 'DB_NAME', 'DB_DATABASE']);
+    $db = $env(['TIDB_DATABASE', 'TIDB_NAME', 'TIDB_DB', 'DB_NAME', 'DB_DATABASE']);
     $user = $env(['TIDB_USER', 'DB_USER']);
-    $password = $env(['TIDB_PASSWORD', 'DB_PASS', 'DB_PASSWORD']);
+    $password = $env(['TIDB_PASSWORD', 'TIDB_PASS', 'DB_PASS', 'DB_PASSWORD']);
     $sslCa = $env(['TIDB_SSL_CA', 'DB_SSL_CA']);
     $sslVerify = $env(['TIDB_SSL_VERIFY', 'DB_SSL_VERIFY'], '1') !== '0';
 
