@@ -80,22 +80,37 @@ function ha_db(): PDO
         PDO::ATTR_EMULATE_PREPARES => false,
     ];
 
-    $caPath = '';
+    // Only use a CA file that really exists on this machine. A path left over
+    // from another computer (for example C:\wamp64\... in a host's env vars)
+    // would otherwise make every single connection fail.
+    $caCandidates = [];
     if ($sslCa !== '') {
-        $caPath = $sslCa;
-        if (!preg_match('/^[A-Za-z]:\\\\|^\//', $caPath)) {
-            $caPath = __DIR__ . DIRECTORY_SEPARATOR . $caPath;
+        $caCandidates[] = preg_match('/^[A-Za-z]:\\\\|^\//', $sslCa)
+            ? $sslCa
+            : __DIR__ . DIRECTORY_SEPARATOR . $sslCa;
+    }
+    $iniCa = ini_get('openssl.cafile');
+    if (is_string($iniCa) && $iniCa !== '') {
+        $caCandidates[] = $iniCa;
+    }
+    $iniCurl = ini_get('curl.cainfo');
+    if (is_string($iniCurl) && $iniCurl !== '') {
+        $caCandidates[] = $iniCurl;
+    }
+    $caCandidates[] = '/etc/ssl/certs/ca-certificates.crt';
+    $caCandidates[] = '/etc/pki/tls/certs/ca-bundle.crt';
+    $caCandidates[] = '/etc/ssl/cert.pem';
+
+    $caPath = '';
+    foreach ($caCandidates as $candidate) {
+        if ($candidate !== '' && is_file($candidate) && is_readable($candidate)) {
+            $caPath = $candidate;
+            break;
         }
-    } else {
-        $iniCa = ini_get('openssl.cafile');
-        if (is_string($iniCa) && $iniCa !== '' && is_file($iniCa)) {
-            $caPath = $iniCa;
-        } else {
-            $defaultCert = ini_get('curl.cainfo');
-            if (is_string($defaultCert) && $defaultCert !== '' && is_file($defaultCert)) {
-                $caPath = $defaultCert;
-            }
-        }
+    }
+
+    if ($sslCa !== '' && $caPath !== $caCandidates[0]) {
+        error_log('[db:ssl] TIDB_SSL_CA is not a readable file here, ignoring it and falling back to "' . ($caPath !== '' ? $caPath : 'no CA bundle') . '"');
     }
 
     if ($caPath !== '') {

@@ -33,7 +33,7 @@
 
 // ----- Edit these if needed -----
 const char* DEVICE_CODE   = "A001";
-const char* DEVICE_KEY    = "A001SECRETKEY123";
+const char* DEVICE_KEY    = "A001SECRET123";   // must match the key shown on the dashboard for A001
 
 /*
  * Where the HomeAutomation app lives.
@@ -52,7 +52,7 @@ const char* DEVICE_KEY    = "A001SECRETKEY123";
 // Your deployed address ONLY, e.g. "homeautomation.onrender.com"
 // (no https://, no trailing slash). If it is empty the board still joins WiFi,
 // but it reports on serial that it needs a server and will not poll.
-const char* SERVER_HOST   = "";
+const char* SERVER_HOST   = "homeautomation-fnt4.onrender.com";
 const uint16_t SERVER_PORT = 443;
 const char* SERVER_PATH   = "/api/device.php";             // app deployed at the domain root
 #define SERVER_TLS 1
@@ -63,7 +63,9 @@ const char* SERVER_PATH   = "/HomeAutomation/api/device.php";
 #define SERVER_TLS 0
 #endif
 
-// ISRG Root X1 (Let's Encrypt root) - verifies the hosted site's certificate.
+// Roots for the hosted site: ISRG Root X1 (Let's Encrypt) and GTS Root R4
+// (Google Trust Services). Render has served certificates from both, so trust
+// both and the board keeps working whichever one it gets.
 static const char ROOT_CA[] = R"EOF(
 -----BEGIN CERTIFICATE-----
 MIIFazCCA1OgAwIBAgIRAIIQz7DSQONZRGPgu2OCiwAwDQYJKoZIhvcNAQELBQAw
@@ -95,6 +97,19 @@ oyi3B43njTOQ5yOf+1CceWxG1bQVs5ZufpsMljq4Ui0/1lvh+wjChP4kqKOJ2qxq
 4RgqsahDYVvTH9w7jXbyLeiNdd8XM2w9U/t7y0Ff/9yi0GE44Za4rF2LN9d11TPA
 mRGunUHBcnWEvgJBQl9nJEiU0Zsnvgc/ubhPgXRR4Xq37Z0j4r7g1SgEEzwxA57d
 emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIICCTCCAY6gAwIBAgINAgPlwGjvYxqccpBQUjAKBggqhkjOPQQDAzBHMQswCQYD
+VQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEUMBIG
+A1UEAxMLR1RTIFJvb3QgUjQwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAwMDAw
+WjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2Vz
+IExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjQwdjAQBgcqhkjOPQIBBgUrgQQAIgNi
+AATzdHOnaItgrkO4NcWBMHtLSZ37wWHO5t5GvWvVYRg1rkDdc/eJkTBa6zzuhXyi
+QHY7qca4R9gq55KRanPpsXI5nymfopjTX15YhmUPoYRlBtHci8nHc8iMai/lxKvR
+HYqjQjBAMA4GA1UdDwEB/wQEAwIBhjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQW
+BBSATNbrdP9JNqPV2Py1PsVq8JQdjDAKBggqhkjOPQQDAwNpADBmAjEA6ED/g94D
+9J+uHXqnLrmvT/aDHQ4thQEd0dlq7A/Cr8deVl5c1RxYIigL9zC2L7F8AjEA8GE8
+p/SgguMh1YQdc4acLa/KNJvxn7kjNuK8YAOdgLOaVsjh4rsUecrNIdSUtUlD
 -----END CERTIFICATE-----
 )EOF";
 
