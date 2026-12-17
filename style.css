@@ -1073,6 +1073,8 @@ html.skip-page-loader .page-loader {
 .qa-head-actions { display: flex; align-items: center; gap: 10px; }
 .qa-add-btn { width: 42px; height: 42px; border-radius: 14px; border: 1px solid rgba(125,211,252,.22); background: linear-gradient(145deg, rgba(59,130,246,.28), rgba(37,99,235,.18)); color: #dbeafe; display: grid; place-items: center; cursor: pointer; transition: transform 160ms, border-color 160ms, background 160ms; }
 .qa-add-btn:hover { transform: translateY(-1px); border-color: rgba(125,211,252,.4); background: linear-gradient(145deg, rgba(59,130,246,.38), rgba(37,99,235,.24)); }
+.qa-add-btn:disabled { opacity: .42; filter: grayscale(1); cursor: not-allowed; }
+.qa-add-btn:disabled:hover { transform: none; border-color: rgba(125,211,252,.22); background: linear-gradient(145deg, rgba(59,130,246,.28), rgba(37,99,235,.18)); }
 .qa-add-btn svg { width: 20px; height: 20px; }
 .qa-tabs { display:grid; grid-template-columns:1fr 1fr; gap:8px; padding:6px; margin: 4px 0 14px; border-radius:14px; background: rgba(255,255,255,0.03); border:1px solid rgba(255,255,255,0.06); }
 .qa-tab { text-align:center; padding:10px 12px; border-radius:10px; color: var(--muted); font-size:13px; font-weight:600; text-decoration:none; transition: all .2s ease; }

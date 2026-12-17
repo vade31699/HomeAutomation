@@ -595,7 +595,7 @@ $setupApPassword = 'homeautomation';
                         <div class="dash-card__head">
                             <div style="display:flex;align-items:center;gap:8px;">
                                 <?php if ($deviceCode !== null): ?>
-                                    <button class="qa-add-btn" type="button" id="wifi-modal-open" aria-label="WiFi connection" title="WiFi connection" aria-haspopup="dialog" aria-controls="wifi-modal"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.6 8.6a14.5 14.5 0 0 1 18.8 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M5.9 12.3a9.5 9.5 0 0 1 12.2 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M9.1 15.9a5.2 5.2 0 0 1 5.8 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="19.4" r="1.35" fill="currentColor"/></svg></button>
+                                    <button class="qa-add-btn" type="button" id="wifi-modal-open" aria-label="<?= $deviceOnline ? 'WiFi connection' : 'WiFi connection unavailable - device offline' ?>" title="<?= $deviceOnline ? 'WiFi connection' : 'Device offline - WiFi connection unavailable' ?>" aria-haspopup="dialog" aria-controls="wifi-modal" <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.6 8.6a14.5 14.5 0 0 1 18.8 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M5.9 12.3a9.5 9.5 0 0 1 12.2 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M9.1 15.9a5.2 5.2 0 0 1 5.8 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="19.4" r="1.35" fill="currentColor"/></svg></button>
                                 <?php endif; ?>
                                 <?php if ($deviceCode === null): ?>
                                     <span class="admin-pill admin-pill--off">Not linked</span>
@@ -751,7 +751,8 @@ $setupApPassword = 'homeautomation';
             const modal = document.getElementById('wifi-modal');
             const openBtn = document.getElementById('wifi-modal-open');
             if (!modal || !openBtn) return;
-            const openWifiModal = () => {
+            const openWifiModal = (force = false) => {
+                if (openBtn.disabled && !force) return;
                 modal.classList.add('is-open');
                 modal.setAttribute('aria-hidden', 'false');
                 document.body.classList.add('qa-modal-open');
@@ -769,7 +770,7 @@ $setupApPassword = 'homeautomation';
 
             // Opened right after a WiFi action so the queued/saved result is visible.
             const params = new URLSearchParams(window.location.search);
-            if (params.has('wifi')) openWifiModal();
+            if (params.has('wifi')) openWifiModal(true);
         })();
     </script>
     <script>
@@ -815,6 +816,13 @@ $setupApPassword = 'homeautomation';
                 pill.classList.toggle('admin-pill--ok', online);
                 pill.classList.toggle('admin-pill--off', !online);
                 pill.textContent = online ? 'Online' : 'Offline';
+            }
+            const wifiOpenBtn = document.getElementById('wifi-modal-open');
+            if (wifiOpenBtn) {
+                wifiOpenBtn.disabled = !online;
+                wifiOpenBtn.setAttribute('aria-disabled', online ? 'false' : 'true');
+                wifiOpenBtn.setAttribute('aria-label', online ? 'WiFi connection' : 'WiFi connection unavailable - device offline');
+                wifiOpenBtn.title = online ? 'WiFi connection' : 'Device offline - WiFi connection unavailable';
             }
             const lastSeen = document.querySelector('[data-device-last-seen]');
             if (lastSeen) lastSeen.textContent = lastSeenDisplay || 'Never';
