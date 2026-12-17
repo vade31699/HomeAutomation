@@ -1,6 +1,10 @@
 <?php
 declare(strict_types=1);
 
+const HA_APP_TIMEZONE = 'Asia/Manila';
+
+date_default_timezone_set(HA_APP_TIMEZONE);
+
 function ha_load_env(string $path): void
 {
     if (!is_file($path) || !is_readable($path)) {
@@ -145,5 +149,12 @@ function ha_db(): PDO
             throw $e;
         }
     }
+
+    try {
+        $pdo->exec("SET time_zone = '+08:00'");
+    } catch (Throwable $e) {
+        error_log('[db:timezone] ' . $e->getMessage());
+    }
+
     return $pdo;
 }

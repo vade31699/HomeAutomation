@@ -139,6 +139,7 @@ CREATE TABLE IF NOT EXISTS device_timers (
     days_mask TINYINT UNSIGNED NOT NULL DEFAULT 127,
     start_time TIME NULL,
     end_time TIME NULL,
+    timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Manila',
     all_day TINYINT(1) NOT NULL DEFAULT 0,
     enabled TINYINT(1) NOT NULL DEFAULT 1,
     last_applied_slot VARCHAR(64) NULL,

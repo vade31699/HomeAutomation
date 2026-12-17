@@ -1,6 +1,71 @@
 <?php
 declare(strict_types=1);
 
+function ha_timer_timezone_default(): string
+{
+    return defined('HA_APP_TIMEZONE') ? (string) HA_APP_TIMEZONE : 'Asia/Manila';
+}
+
+function ha_timer_valid_timezone(string $timezone): bool
+{
+    static $valid = null;
+    if ($valid === null) {
+        $valid = array_flip(DateTimeZone::listIdentifiers());
+    }
+    return isset($valid[$timezone]);
+}
+
+function ha_timer_normalize_timezone(string $timezone): string
+{
+    $timezone = trim($timezone);
+    if ($timezone === '' || $timezone === '__DEVICE__' || !ha_timer_valid_timezone($timezone)) {
+        return ha_timer_timezone_default();
+    }
+    return $timezone;
+}
+
+function ha_timer_timezone(array $timer): DateTimeZone
+{
+    return new DateTimeZone(ha_timer_normalize_timezone((string) ($timer['timezone'] ?? '')));
+}
+
+function ha_timer_ensure_timezone_column(PDO $pdo): bool
+{
+    static $supported = null;
+    if ($supported !== null) return $supported;
+
+    try {
+        $stmt = $pdo->prepare(
+            'SELECT COUNT(*) FROM information_schema.columns
+             WHERE table_schema = DATABASE() AND table_name = :table AND column_name = :column'
+        );
+        $stmt->execute(['table' => 'device_timers', 'column' => 'timezone']);
+        if ((int) $stmt->fetchColumn() === 0) {
+            $pdo->exec("ALTER TABLE device_timers ADD COLUMN timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Manila'");
+        }
+        $supported = true;
+    } catch (Throwable $e) {
+        error_log('[timers:timezone-column] ' . $e->getMessage());
+        $supported = false;
+    }
+
+    return $supported;
+}
+
+function ha_timer_timezone_options(string $selected): array
+{
+    $options = [
+        'Asia/Manila' => 'Philippine Time (UTC+8)',
+        '__DEVICE__' => 'This device time zone',
+        'UTC' => 'UTC',
+    ];
+    $selected = trim($selected);
+    if ($selected !== '' && !isset($options[$selected]) && ha_timer_valid_timezone($selected)) {
+        $options[$selected] = 'Saved: ' . $selected;
+    }
+    return $options;
+}
+
 function ha_timer_days_mask(array $days): int
 {
     $mask = 0;
@@ -22,12 +87,14 @@ function ha_timer_days_from_mask(int $mask): array
 
 function ha_timer_day_matches(int $mask, DateTimeImmutable $dt): bool
 {
-    $dow = (int) $dt->format('w'); // 0=Sun
+    $dow = (int) $dt->format('w');
     return ($mask & (1 << $dow)) !== 0;
 }
 
 function ha_timer_window_state(array $timer, DateTimeImmutable $now): array
 {
+    $timezone = ha_timer_normalize_timezone((string) ($timer['timezone'] ?? ''));
+    $now = $now->setTimezone(ha_timer_timezone($timer));
     $allDay = (int) ($timer['all_day'] ?? 0) === 1;
     $mask = (int) ($timer['days_mask'] ?? 127);
     $start = (string) ($timer['start_time'] ?? '');
@@ -36,7 +103,10 @@ function ha_timer_window_state(array $timer, DateTimeImmutable $now): array
 
     if ($allDay) {
         if (ha_timer_day_matches($mask, $now)) {
-            return ['active' => true, 'desired' => 1, 'slot' => 'all:' . $now->format('Y-m-d')];
+            return ['active' => true, 'desired' => 1, 'slot' => 'all:' . $timezone . ':' . $now->format('Y-m-d')];
+        }
+        if (ha_timer_day_matches($mask, $now->modify('-1 day'))) {
+            return ['active' => false, 'desired' => 0, 'slot' => 'off-all:' . $timezone . ':' . $now->format('Y-m-d')];
         }
         return $base;
     }
@@ -52,37 +122,38 @@ function ha_timer_window_state(array $timer, DateTimeImmutable $now): array
     $sMin = ((int) substr($start, 0, 2)) * 60 + (int) substr($start, 3, 2);
     $eMin = ((int) substr($end, 0, 2)) * 60 + (int) substr($end, 3, 2);
 
-    if ($start === $end) return $base; // invalid/ambiguous
+    if ($start === $end) return $base;
 
     if ($sMin < $eMin) {
         if (ha_timer_day_matches($mask, $now) && $nowMin >= $sMin && $nowMin < $eMin) {
-            return ['active' => true, 'desired' => 1, 'slot' => 'on:' . $today . ':' . $start];
+            return ['active' => true, 'desired' => 1, 'slot' => 'on:' . $timezone . ':' . $today . ':' . $start];
         }
         if (ha_timer_day_matches($mask, $now) && $nowMin >= $eMin) {
-            return ['active' => false, 'desired' => 0, 'slot' => 'off:' . $today . ':' . $end];
+            return ['active' => false, 'desired' => 0, 'slot' => 'off:' . $timezone . ':' . $today . ':' . $end];
         }
         return $base;
     }
 
-    // overnight: start..24:00 on day D and 00:00..end on day D+1
     $activeTodayStart = ha_timer_day_matches($mask, $now) && $nowMin >= $sMin;
     $activeYesterdayStart = ha_timer_day_matches($mask, $now->modify('-1 day')) && $nowMin < $eMin;
     if ($activeTodayStart || $activeYesterdayStart) {
         $slotDay = $activeTodayStart ? $today : $yesterday;
-        return ['active' => true, 'desired' => 1, 'slot' => 'on:' . $slotDay . ':' . $start];
+        return ['active' => true, 'desired' => 1, 'slot' => 'on:' . $timezone . ':' . $slotDay . ':' . $start];
     }
-    // off boundary after end, but only if yesterday's overnight window started
     if (ha_timer_day_matches($mask, $now->modify('-1 day')) && $nowMin >= $eMin) {
-        return ['active' => false, 'desired' => 0, 'slot' => 'off:' . $yesterday . ':' . $end];
+        return ['active' => false, 'desired' => 0, 'slot' => 'off:' . $timezone . ':' . $yesterday . ':' . $end];
     }
     return $base;
 }
 
 function ha_apply_due_timers(PDO $pdo, int $userId, ?DateTimeImmutable $now = null): array
 {
-    $now = $now ?: new DateTimeImmutable('now');
+    $now = $now ?: new DateTimeImmutable('now', new DateTimeZone(ha_timer_timezone_default()));
     $changes = [];
-    $stmt = $pdo->prepare('SELECT id, device_id, days_mask, start_time, end_time, all_day, enabled, last_applied_slot FROM device_timers WHERE user_id = :user_id AND enabled = 1 ORDER BY id ASC');
+    $hasTimezone = ha_timer_ensure_timezone_column($pdo);
+    $columns = 'id, device_id, days_mask, start_time, end_time, all_day, enabled, last_applied_slot';
+    if ($hasTimezone) $columns .= ', timezone';
+    $stmt = $pdo->prepare('SELECT ' . $columns . ' FROM device_timers WHERE user_id = :user_id AND enabled = 1 ORDER BY id ASC');
     $stmt->execute(['user_id' => $userId]);
     $timers = $stmt->fetchAll();
     if (!$timers) return [];
@@ -121,8 +192,10 @@ function ha_timer_summary(array $timer): string
     $allDay = (int) ($timer['all_day'] ?? 0) === 1;
     $mask = (int) ($timer['days_mask'] ?? 127);
     $days = $mask === 127 ? 'Daily' : implode(', ', array_map(static fn($d) => ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][$d] ?? (string)$d, ha_timer_days_from_mask($mask)));
-    if ($allDay) return $days . ' ? Whole day';
+    $timezone = ha_timer_normalize_timezone((string) ($timer['timezone'] ?? ''));
+    $timezoneLabel = $timezone === 'Asia/Manila' ? 'PH time' : $timezone;
+    if ($allDay) return $days . ' - Whole day (' . $timezoneLabel . ')';
     $start = substr((string) ($timer['start_time'] ?? ''), 0, 5);
     $end = substr((string) ($timer['end_time'] ?? ''), 0, 5);
-    return $days . ' ? ' . $start . '?' . $end;
+    return $days . ' - ' . $start . ' to ' . $end . ' (' . $timezoneLabel . ')';
 }

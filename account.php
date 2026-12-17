@@ -60,7 +60,9 @@ $devices = [];
 $quickActions = [];
 $quickActionDeviceMap = [];
 $timers = [];
+$timerTimezoneSupported = false;
 if ($pdo instanceof PDO) {
+    $timerTimezoneSupported = ha_timer_ensure_timezone_column($pdo);
     try { ha_apply_due_timers($pdo, $userId); } catch (Throwable $e) { error_log('[account:apply-timers] ' . $e->getMessage()); }
     try {
         $stmt = $pdo->prepare('SELECT id, channel, name, is_on FROM devices WHERE user_id = :user_id ORDER BY channel ASC, id ASC');
@@ -89,7 +91,8 @@ if ($pdo instanceof PDO) {
         if ($view === 'quick-actions' && $qaTab === 'actions' && !$errors) $errors[] = 'Could not load quick actions.';
     }
     try {
-        $stmt = $pdo->prepare('SELECT t.id, t.device_id, t.name, t.schedule_type, t.days_mask, t.start_time, t.end_time, t.all_day, t.enabled, d.name AS device_name, d.channel FROM device_timers t INNER JOIN devices d ON d.id = t.device_id AND d.user_id = t.user_id WHERE t.user_id = :user_id ORDER BY t.enabled DESC, t.start_time ASC, t.id ASC');
+        $timerColumns = 't.id, t.device_id, t.name, t.schedule_type, t.days_mask, t.start_time, t.end_time' . ($timerTimezoneSupported ? ', t.timezone' : '') . ', t.all_day, t.enabled, d.name AS device_name, d.channel';
+        $stmt = $pdo->prepare('SELECT ' . $timerColumns . ' FROM device_timers t INNER JOIN devices d ON d.id = t.device_id AND d.user_id = t.user_id WHERE t.user_id = :user_id ORDER BY t.enabled DESC, t.start_time ASC, t.id ASC');
         $stmt->execute(['user_id' => $userId]);
         $timers = $stmt->fetchAll();
     } catch (Throwable $e) {
@@ -268,6 +271,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !$errors) {
         $endTime = isset($_POST['end_time']) && is_string($_POST['end_time']) ? trim($_POST['end_time']) : '';
         $daysInput = isset($_POST['days']) && is_array($_POST['days']) ? $_POST['days'] : [];
         $daysMask = $scheduleType === 'daily' ? 127 : ha_timer_days_mask($daysInput);
+        $timerTimezoneInput = isset($_POST['timer_timezone']) && is_string($_POST['timer_timezone']) ? trim($_POST['timer_timezone']) : ha_timer_timezone_default();
+        $timerTimezone = ha_timer_normalize_timezone($timerTimezoneInput);
         $deviceIds = array_map(static fn($d) => (int) $d['id'], $devices);
         $validTime = static fn($t) => preg_match('/^\d{2}:\d{2}$/', $t) === 1;
         if ($timerName !== '' && mb_strlen($timerName) > 60) {
@@ -287,14 +292,24 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !$errors) {
                 $startDb = $allDay ? null : ($startTime . ':00');
                 $endDb = $allDay ? null : ($endTime . ':00');
                 if ($action === 'add_timer') {
-                    $stmt = $pdo->prepare('INSERT INTO device_timers (user_id, device_id, name, schedule_type, days_mask, start_time, end_time, all_day, enabled) VALUES (:user_id, :device_id, :name, :schedule_type, :days_mask, :start_time, :end_time, :all_day, 1)');
-                    $stmt->execute(['user_id'=>$userId,'device_id'=>$timerDeviceId,'name'=>$timerName,'schedule_type'=>$scheduleType,'days_mask'=>$daysMask,'start_time'=>$startDb,'end_time'=>$endDb,'all_day'=>$allDay?1:0]);
+                    if ($timerTimezoneSupported) {
+                        $stmt = $pdo->prepare('INSERT INTO device_timers (user_id, device_id, name, schedule_type, days_mask, start_time, end_time, timezone, all_day, enabled) VALUES (:user_id, :device_id, :name, :schedule_type, :days_mask, :start_time, :end_time, :timezone, :all_day, 1)');
+                        $stmt->execute(['user_id'=>$userId,'device_id'=>$timerDeviceId,'name'=>$timerName,'schedule_type'=>$scheduleType,'days_mask'=>$daysMask,'start_time'=>$startDb,'end_time'=>$endDb,'timezone'=>$timerTimezone,'all_day'=>$allDay?1:0]);
+                    } else {
+                        $stmt = $pdo->prepare('INSERT INTO device_timers (user_id, device_id, name, schedule_type, days_mask, start_time, end_time, all_day, enabled) VALUES (:user_id, :device_id, :name, :schedule_type, :days_mask, :start_time, :end_time, :all_day, 1)');
+                        $stmt->execute(['user_id'=>$userId,'device_id'=>$timerDeviceId,'name'=>$timerName,'schedule_type'=>$scheduleType,'days_mask'=>$daysMask,'start_time'=>$startDb,'end_time'=>$endDb,'all_day'=>$allDay?1:0]);
+                    }
                 } else {
                     $stmt = $pdo->prepare('SELECT id FROM device_timers WHERE id = :id AND user_id = :user_id LIMIT 1');
                     $stmt->execute(['id'=>$timerId,'user_id'=>$userId]);
                     if (!$stmt->fetch()) throw new RuntimeException('Timer not found.');
-                    $stmt = $pdo->prepare('UPDATE device_timers SET device_id=:device_id, name=:name, schedule_type=:schedule_type, days_mask=:days_mask, start_time=:start_time, end_time=:end_time, all_day=:all_day, last_applied_slot=NULL WHERE id=:id AND user_id=:user_id');
-                    $stmt->execute(['device_id'=>$timerDeviceId,'name'=>$timerName,'schedule_type'=>$scheduleType,'days_mask'=>$daysMask,'start_time'=>$startDb,'end_time'=>$endDb,'all_day'=>$allDay?1:0,'id'=>$timerId,'user_id'=>$userId]);
+                    if ($timerTimezoneSupported) {
+                        $stmt = $pdo->prepare('UPDATE device_timers SET device_id=:device_id, name=:name, schedule_type=:schedule_type, days_mask=:days_mask, start_time=:start_time, end_time=:end_time, timezone=:timezone, all_day=:all_day, last_applied_slot=NULL WHERE id=:id AND user_id=:user_id');
+                        $stmt->execute(['device_id'=>$timerDeviceId,'name'=>$timerName,'schedule_type'=>$scheduleType,'days_mask'=>$daysMask,'start_time'=>$startDb,'end_time'=>$endDb,'timezone'=>$timerTimezone,'all_day'=>$allDay?1:0,'id'=>$timerId,'user_id'=>$userId]);
+                    } else {
+                        $stmt = $pdo->prepare('UPDATE device_timers SET device_id=:device_id, name=:name, schedule_type=:schedule_type, days_mask=:days_mask, start_time=:start_time, end_time=:end_time, all_day=:all_day, last_applied_slot=NULL WHERE id=:id AND user_id=:user_id');
+                        $stmt->execute(['device_id'=>$timerDeviceId,'name'=>$timerName,'schedule_type'=>$scheduleType,'days_mask'=>$daysMask,'start_time'=>$startDb,'end_time'=>$endDb,'all_day'=>$allDay?1:0,'id'=>$timerId,'user_id'=>$userId]);
+                    }
                 }
                 ha_apply_due_timers($pdo, $userId);
                 header('Location: account.php?view=quick-actions&tab=timers&saved=1');
@@ -724,7 +739,7 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                 <div class="empty-devices"><span class="empty-devices__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="13" r="7" stroke="currentColor" stroke-width="1.8"/><path d="M12 10v3l2 2M9 2h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span><p>No timers yet</p><span>Create a timer to turn a device on and off on a schedule.</span></div>
                             <?php else: ?>
                                 <div class="qa-list timer-list">
-                                    <?php foreach ($timers as $t): $tid=(int)$t['id']; $tEnabled=(int)$t['enabled']===1; $tAllDay=(int)$t['all_day']===1; $tMask=(int)$t['days_mask']; $tSchedule=((string)$t['schedule_type']==='custom')?'custom':'daily'; $tStart=substr((string)($t['start_time']??''),0,5); $tEnd=substr((string)($t['end_time']??''),0,5); ?>
+                                    <?php foreach ($timers as $t): $tid=(int)$t['id']; $tEnabled=(int)$t['enabled']===1; $tAllDay=(int)$t['all_day']===1; $tMask=(int)$t['days_mask']; $tSchedule=((string)$t['schedule_type']==='custom')?'custom':'daily'; $tStart=substr((string)($t['start_time']??''),0,5); $tEnd=substr((string)($t['end_time']??''),0,5); $tTz=ha_timer_normalize_timezone((string)($t['timezone']??'')); $tTzOptions=ha_timer_timezone_options($tTz); ?>
                                         <details class="qa-item timer-item <?= $tEnabled?'':'is-disabled' ?>">
                                             <summary class="qa-item__summary">
                                                 <span class="qa-item__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="13" r="7" stroke="currentColor" stroke-width="1.8"/><path d="M12 10v3l2 2M9 2h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
@@ -738,8 +753,9 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                                     <div class="timer-schedule"><label class="timer-radio"><input type="radio" name="schedule_type" value="daily" <?= $tSchedule==='daily'?'checked':'' ?> data-schedule-type><span>Daily</span></label><label class="timer-radio"><input type="radio" name="schedule_type" value="custom" <?= $tSchedule==='custom'?'checked':'' ?> data-schedule-type><span>Custom days</span></label></div>
                                                     <div class="timer-days <?= $tSchedule==='custom'?'':'is-hidden' ?>" data-days-wrap><?php foreach ($dayLabels as $dVal=>$dLabel): ?><label class="timer-day"><input type="checkbox" name="days[]" value="<?= $dVal ?>" <?= ($tMask&(1<<$dVal))!==0?'checked':'' ?>><span><?= $dLabel ?></span></label><?php endforeach; ?></div>
                                                     <label class="timer-allday"><input type="checkbox" name="all_day" value="1" <?= $tAllDay?'checked':'' ?> data-all-day><span>Whole day (ON all day)</span></label>
+                                                    <div class="field-row"><div class="field"><select id="timer_timezone_<?= $tid ?>" name="timer_timezone" class="qa-select" data-timer-timezone data-saved-timezone="<?= ha_escape($tTz) ?>"><?php foreach ($tTzOptions as $tzValue=>$tzLabel): ?><option value="<?= ha_escape((string)$tzValue) ?>" <?= (string)$tzValue===$tTz?'selected':'' ?>><?= ha_escape((string)$tzLabel) ?></option><?php endforeach; ?></select><label for="timer_timezone_<?= $tid ?>">Time zone</label></div></div>
                                                     <div class="field-row timer-time-row <?= $tAllDay?'is-hidden':'' ?>" data-time-wrap><div class="field"><input id="timer_start_<?= $tid ?>" name="start_time" type="time" value="<?= ha_escape($tStart) ?>" <?= $tAllDay?'':'required' ?>><label for="timer_start_<?= $tid ?>">Start time</label></div><div class="field"><input id="timer_end_<?= $tid ?>" name="end_time" type="time" value="<?= ha_escape($tEnd) ?>" <?= $tAllDay?'':'required' ?>><label for="timer_end_<?= $tid ?>">End time</label></div></div>
-                                                    <p class="timer-hint">Timer turns device ON at start and OFF at end. Overnight ranges supported. Timers override quick actions.</p>
+                                                    <p class="timer-hint">Timer turns device ON at start and OFF at end. Overnight ranges supported. Timers override quick actions. Times use Philippine Time by default, or choose this device's time zone.</p>
                                                     <div class="qa-form__actions"><button class="button add-device-btn" type="submit"><span>Save timer</span></button></div>
                                                 </form>
                                                 <div class="timer-item__footer">
@@ -783,8 +799,9 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                     <div class="timer-schedule"><label class="timer-radio"><input type="radio" name="schedule_type" value="daily" checked data-schedule-type><span>Daily</span></label><label class="timer-radio"><input type="radio" name="schedule_type" value="custom" data-schedule-type><span>Custom days</span></label></div>
                                     <div class="timer-days is-hidden" data-days-wrap><?php foreach ($dayLabels as $dVal=>$dLabel): ?><label class="timer-day"><input type="checkbox" name="days[]" value="<?= $dVal ?>"><span><?= $dLabel ?></span></label><?php endforeach; ?></div>
                                     <label class="timer-allday"><input type="checkbox" name="all_day" value="1" data-all-day><span>Whole day (ON all day)</span></label>
+                                    <div class="field-row"><div class="field"><select id="timer_timezone_new" name="timer_timezone" class="qa-select" data-timer-timezone data-saved-timezone="<?= ha_escape(ha_timer_timezone_default()) ?>"><?php foreach (ha_timer_timezone_options(ha_timer_timezone_default()) as $tzValue=>$tzLabel): ?><option value="<?= ha_escape((string)$tzValue) ?>" <?= (string)$tzValue===ha_timer_timezone_default()?'selected':'' ?>><?= ha_escape((string)$tzLabel) ?></option><?php endforeach; ?></select><label for="timer_timezone_new">Time zone</label></div></div>
                                     <div class="field-row timer-time-row" data-time-wrap><div class="field"><input id="timer_start_new" name="start_time" type="time" required><label for="timer_start_new">Start time</label></div><div class="field"><input id="timer_end_new" name="end_time" type="time" required><label for="timer_end_new">End time</label></div></div>
-                                    <p class="timer-hint">Timer turns device ON at start and OFF at end. Overnight ranges supported. Timers override quick actions.</p>
+                                    <p class="timer-hint">Timer turns device ON at start and OFF at end. Overnight ranges supported. Timers override quick actions. Times use Philippine Time by default, or choose this device's time zone.</p>
                                     <div class="qa-form__actions"><button class="button add-device-btn" type="button" data-timer-modal-close><span>Cancel</span></button><button class="button" type="submit"><span>Create timer</span></button></div>
                                 </form>
                             <?php endif; ?>
@@ -952,6 +969,18 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
             schedule.forEach((r) => r.addEventListener('change', sync));
             allDay?.addEventListener('change', sync);
             sync();
+        });
+        const detectedTimerTimezone = (() => {
+            try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Manila'; }
+            catch (_) { return 'Asia/Manila'; }
+        })();
+        document.querySelectorAll('[data-timer-timezone]').forEach((select) => {
+            const deviceOption = select.querySelector('option[value="__DEVICE__"]');
+            if (!deviceOption) return;
+            deviceOption.textContent = 'This device (' + detectedTimerTimezone + ')';
+            select.closest('form')?.addEventListener('submit', () => {
+                if (select.value === '__DEVICE__') deviceOption.value = detectedTimerTimezone;
+            });
         });
         document.querySelectorAll('[data-timer-enabled-toggle]').forEach((btn) => {
             btn.addEventListener('click', async () => {

@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . DIRECTORY_SEPARATOR . '..' . DIRECTORY_SEPARATOR . 'db.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . '..' . DIRECTORY_SEPARATOR . 'timers.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -87,6 +88,12 @@ if ($storedKey === '' || !hash_equals($storedKey, $key)) {
 $userId = (int) ($codeRow['user_id'] ?? 0);
 if ($userId <= 0) {
     ha_device_respond(['ok' => false, 'error' => 'not_claimed'], 409);
+}
+
+try {
+    ha_apply_due_timers($pdo, $userId);
+} catch (Throwable $e) {
+    error_log('[device-api:apply-timers] ' . $e->getMessage());
 }
 
 if ($method === 'POST') {

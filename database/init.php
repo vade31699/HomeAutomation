@@ -57,6 +57,10 @@ try {
         $pdo->exec('ALTER TABLE device_codes ADD COLUMN status_at DATETIME NULL DEFAULT NULL');
         echo "Added device_codes.status_at\n";
     }
+    if (!ha_column_exists($pdo, 'device_timers', 'timezone')) {
+        $pdo->exec("ALTER TABLE device_timers ADD COLUMN timezone VARCHAR(64) NOT NULL DEFAULT 'Asia/Manila'");
+        echo "Added device_timers.timezone\n";
+    }
 
     // Give every device code without a key a random secret the ESP32 can use.
     $backfilled = $pdo->exec("UPDATE device_codes SET api_key = REPLACE(UUID(), '-', '') WHERE api_key IS NULL OR api_key = ''");
