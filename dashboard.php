@@ -19,6 +19,14 @@ function ha_escape(string $value): string
     return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function ha_dashboard_device_online(PDO $pdo, int $userId): bool
+{
+    $stmt = $pdo->prepare('SELECT TIMESTAMPDIFF(SECOND, last_seen, NOW()) AS age_seconds FROM device_codes WHERE user_id = :user_id ORDER BY id ASC LIMIT 1');
+    $stmt->execute(['user_id' => $userId]);
+    $age = $stmt->fetchColumn();
+    return $age !== false && $age !== null && (int) $age >= 0 && (int) $age <= 15;
+}
+
 function ha_queue_device_command(PDO $pdo, int $deviceCodeId, string $command, array $payload = [], int $ttlSeconds = 120): int
 {
     $ttl = max(30, min(600, $ttlSeconds));
@@ -140,7 +148,16 @@ if ($pdo instanceof PDO && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             session_write_close();
         }
         $action = isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '';
-        if ($action === 'add_device') {
+        $controlActions = ['add_device', 'toggle_device', 'delete_device', 'run_quick_action', 'wifi_save', 'wifi_off', 'wifi_setup'];
+        $deviceOnlineNow = $pdo instanceof PDO && ha_dashboard_device_online($pdo, $userId);
+        if (in_array($action, $controlActions, true) && !$deviceOnlineNow) {
+            if ($isAjax) {
+                header('Content-Type: application/json', true, 409);
+                echo json_encode(['ok' => false, 'error' => 'device_offline']);
+                exit;
+            }
+            $errors[] = 'System is offline. Controls are unavailable until the ESP32 is online.';
+        } elseif ($action === 'add_device') {
             $deviceName = isset($_POST['device_name']) && is_string($_POST['device_name']) ? trim($_POST['device_name']) : '';
             $channel = isset($_POST['channel']) && ctype_digit((string) $_POST['channel']) ? (int) $_POST['channel'] : 0;
             if ($channel < 1 || $channel > $maxChannels) {
@@ -301,7 +318,27 @@ if ($pdo instanceof PDO && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         } elseif ($action === 'poll_timers') {
             $result = ['ok' => true, 'devices' => [], 'online' => false, 'last_seen' => null, 'last_seen_display' => null, 'wifi' => null];
             try {
-                ha_apply_due_timers($pdo, $userId);
+                $presenceStmt = $pdo->prepare("SELECT last_seen, DATE_FORMAT(last_seen, '%b %e, %H:%i') AS last_seen_display, TIMESTAMPDIFF(SECOND, last_seen, NOW()) AS last_seen_age, wifi_ssid, ip_address, wifi_rssi, wifi_enabled, wifi_mode, status_at, TIMESTAMPDIFF(SECOND, status_at, NOW()) AS status_age FROM device_codes WHERE user_id = :user_id ORDER BY id ASC LIMIT 1");
+                $presenceStmt->execute(['user_id' => $userId]);
+                $presence = $presenceStmt->fetch();
+                $lastSeen = $presence && $presence['last_seen'] !== null ? (string) $presence['last_seen'] : null;
+                $lastSeenAge = $presence && $presence['last_seen_age'] !== null ? (int) $presence['last_seen_age'] : null;
+                $pollOnline = $lastSeen !== null && $lastSeenAge !== null && $lastSeenAge >= 0 && $lastSeenAge <= 15;
+                $result['online'] = $pollOnline;
+                $result['last_seen'] = $lastSeen;
+                $result['last_seen_display'] = $presence && $presence['last_seen_display'] !== null ? (string) $presence['last_seen_display'] : null;
+                $result['wifi'] = $presence ? [
+                    'ssid' => $presence['wifi_ssid'] !== null ? (string) $presence['wifi_ssid'] : null,
+                    'ip' => $presence['ip_address'] !== null ? (string) $presence['ip_address'] : null,
+                    'rssi' => $presence['wifi_rssi'] !== null ? (int) $presence['wifi_rssi'] : null,
+                    'enabled' => (int) ($presence['wifi_enabled'] ?? 1) === 1,
+                    'mode' => $presence['wifi_mode'] !== null ? (string) $presence['wifi_mode'] : null,
+                    'status_age' => $presence['status_age'] !== null ? (int) $presence['status_age'] : null,
+                ] : null;
+
+                if ($pollOnline) {
+                    ha_apply_due_timers($pdo, $userId);
+                }
 
                 $deviceStmt = $pdo->prepare('SELECT id, channel, name, is_on FROM devices WHERE user_id = :user_id ORDER BY channel ASC, id ASC');
                 $deviceStmt->execute(['user_id' => $userId]);
@@ -313,23 +350,6 @@ if ($pdo instanceof PDO && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                         'is_on' => (int) $row['is_on'] === 1 ? 1 : 0,
                     ];
                 }, $deviceStmt->fetchAll());
-
-                $presenceStmt = $pdo->prepare("SELECT last_seen, DATE_FORMAT(last_seen, '%b %e, %H:%i') AS last_seen_display, TIMESTAMPDIFF(SECOND, last_seen, NOW()) AS last_seen_age, wifi_ssid, ip_address, wifi_rssi, wifi_enabled, wifi_mode, status_at, TIMESTAMPDIFF(SECOND, status_at, NOW()) AS status_age FROM device_codes WHERE user_id = :user_id ORDER BY id ASC LIMIT 1");
-                $presenceStmt->execute(['user_id' => $userId]);
-                $presence = $presenceStmt->fetch();
-                $lastSeen = $presence && $presence['last_seen'] !== null ? (string) $presence['last_seen'] : null;
-                $lastSeenAge = $presence && $presence['last_seen_age'] !== null ? (int) $presence['last_seen_age'] : null;
-                $result['online'] = $lastSeen !== null && $lastSeenAge !== null && $lastSeenAge >= 0 && $lastSeenAge <= 15;
-                $result['last_seen'] = $lastSeen;
-                $result['last_seen_display'] = $presence && $presence['last_seen_display'] !== null ? (string) $presence['last_seen_display'] : null;
-                $result['wifi'] = $presence ? [
-                    'ssid' => $presence['wifi_ssid'] !== null ? (string) $presence['wifi_ssid'] : null,
-                    'ip' => $presence['ip_address'] !== null ? (string) $presence['ip_address'] : null,
-                    'rssi' => $presence['wifi_rssi'] !== null ? (int) $presence['wifi_rssi'] : null,
-                    'enabled' => (int) ($presence['wifi_enabled'] ?? 1) === 1,
-                    'mode' => $presence['wifi_mode'] !== null ? (string) $presence['wifi_mode'] : null,
-                    'status_age' => $presence['status_age'] !== null ? (int) $presence['status_age'] : null,
-                ] : null;
             } catch (Throwable $e) {
                 error_log('[dashboard:poll-timers] ' . $e->getMessage());
                 $result = ['ok' => false, 'error' => 'server'];
@@ -350,10 +370,12 @@ $quickActions = [];
 $quickActionCounts = [];
 $quickActionTargets = [];
 if ($pdo instanceof PDO) {
-    try {
-        ha_apply_due_timers($pdo, $userId);
-    } catch (Throwable $e) {
-        error_log('[dashboard:apply-timers] ' . $e->getMessage());
+    if ($deviceOnline) {
+        try {
+            ha_apply_due_timers($pdo, $userId);
+        } catch (Throwable $e) {
+            error_log('[dashboard:apply-timers] ' . $e->getMessage());
+        }
     }
     try {
         $stmt = $pdo->prepare('SELECT id, channel, name, is_on, created_at FROM devices WHERE user_id = :user_id ORDER BY channel ASC, id ASC');
@@ -525,6 +547,10 @@ $setupApPassword = 'homeautomation';
                         <span class="dash-badge"><?= $totalDevices ?> total</span>
                     </div>
 
+                    <?php if (!$deviceOnline): ?>
+                        <div class="alert" role="status" style="margin-bottom:16px;"><span>System is offline. Controls are unavailable until the ESP32 reconnects.</span></div>
+                    <?php endif; ?>
+
                     <?php if ($errorMessage !== ''): ?>
                         <div class="alert" role="alert" style="margin-bottom:16px;"><span><?= $errorMessage ?></span></div>
                     <?php endif; ?>
@@ -544,7 +570,7 @@ $setupApPassword = 'homeautomation';
                                 <label for="device_name">Name this device</label>
                                 <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
                             </div>
-                            <button class="button add-device-btn" type="submit"><span>Add device</span></button>
+                            <button class="button add-device-btn" type="submit" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>><span>Add device</span></button>
                         </form>
                     <?php else: ?>
                         <div class="alert" style="margin-bottom:16px;border-color:#bfdbfe;background:rgba(59,130,246,0.12);color:#bfdbfe;"><span>All <?= $maxChannels ?> relay channels are in use. Delete a device to free a channel.</span></div>
@@ -571,7 +597,7 @@ $setupApPassword = 'homeautomation';
                                             <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
                                             <input type="hidden" name="action" value="toggle_device">
                                             <input type="hidden" name="device_id" value="<?= (int) $device['id'] ?>">
-                                            <button class="toggle <?= $isOn ? 'is-on' : '' ?>" type="submit" role="switch" aria-checked="<?= $isOn ? 'true' : 'false' ?>" aria-label="Toggle <?= ha_escape((string) $device['name']) ?>">
+                                            <button class="toggle <?= $isOn ? 'is-on' : '' ?>" type="submit" role="switch" aria-checked="<?= $isOn ? 'true' : 'false' ?>" aria-label="Toggle <?= ha_escape((string) $device['name']) ?>" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>>
                                                 <span class="toggle__thumb"></span>
                                             </button>
                                         </form>
@@ -579,7 +605,7 @@ $setupApPassword = 'homeautomation';
                                             <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
                                             <input type="hidden" name="action" value="delete_device">
                                             <input type="hidden" name="device_id" value="<?= (int) $device['id'] ?>">
-                                            <button class="device-delete" type="submit" aria-label="Delete <?= ha_escape((string) $device['name']) ?>">
+                                            <button class="device-delete" type="submit" aria-label="Delete <?= ha_escape((string) $device['name']) ?>" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>>
                                                 <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
                                             </button>
                                         </form>
@@ -595,7 +621,7 @@ $setupApPassword = 'homeautomation';
                         <div class="dash-card__head">
                             <div style="display:flex;align-items:center;gap:8px;">
                                 <?php if ($deviceCode !== null): ?>
-                                    <button class="qa-add-btn" type="button" id="wifi-modal-open" aria-label="<?= $deviceOnline ? 'WiFi connection' : 'WiFi connection unavailable - device offline' ?>" title="<?= $deviceOnline ? 'WiFi connection' : 'Device offline - WiFi connection unavailable' ?>" aria-haspopup="dialog" aria-controls="wifi-modal" <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.6 8.6a14.5 14.5 0 0 1 18.8 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M5.9 12.3a9.5 9.5 0 0 1 12.2 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M9.1 15.9a5.2 5.2 0 0 1 5.8 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="19.4" r="1.35" fill="currentColor"/></svg></button>
+                                    <button class="qa-add-btn" type="button" id="wifi-modal-open" data-offline-control aria-label="<?= $deviceOnline ? 'WiFi connection' : 'WiFi connection unavailable - device offline' ?>" title="<?= $deviceOnline ? 'WiFi connection' : 'Device offline - WiFi connection unavailable' ?>" aria-haspopup="dialog" aria-controls="wifi-modal" <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.6 8.6a14.5 14.5 0 0 1 18.8 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M5.9 12.3a9.5 9.5 0 0 1 12.2 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M9.1 15.9a5.2 5.2 0 0 1 5.8 0" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="19.4" r="1.35" fill="currentColor"/></svg></button>
                                 <?php endif; ?>
                                 <?php if ($deviceCode === null): ?>
                                     <span class="admin-pill admin-pill--off">Not linked</span>
@@ -653,7 +679,7 @@ $setupApPassword = 'homeautomation';
                                     ];
                                     foreach ($quickActions as $qa): $qid = (int) $qa['id']; $cnt = $quickActionCounts[$qid] ?? 0; $icon = (string) $qa['icon']; $iconSvg = $qaIconPaths[$icon] ?? $qaIconPaths['bolt'];
                                 ?>
-                                    <button class="scene-btn qa-run-btn" type="button" data-qa-id="<?= $qid ?>" data-targets="<?= ha_escape(json_encode($quickActionTargets[$qid] ?? [], JSON_FORCE_OBJECT)) ?>">
+                                    <button class="scene-btn qa-run-btn" type="button" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?> data-qa-id="<?= $qid ?>" data-targets="<?= ha_escape(json_encode($quickActionTargets[$qid] ?? [], JSON_FORCE_OBJECT)) ?>">
                                         <span class="scene-btn__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><?= $iconSvg ?></svg></span>
                                         <strong><?= ha_escape((string) $qa['name']) ?></strong>
                                         <span><?= $cnt ?> device<?= $cnt === 1 ? '' : 's' ?></span>
@@ -725,19 +751,19 @@ $setupApPassword = 'homeautomation';
                         <input id="wifi_password" name="wifi_password" type="password" placeholder=" " maxlength="63" autocomplete="new-password">
                         <label for="wifi_password">WiFi password</label>
                     </div>
-                    <button class="button" type="submit"><span>Save &amp; connect</span></button>
+                    <button class="button" type="submit" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>><span>Save &amp; connect</span></button>
                 </form>
 
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
                     <form method="post" action="dashboard.php">
                         <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
                         <input type="hidden" name="action" value="wifi_setup">
-                        <button class="button button--ghost" type="submit"><span>Start setup mode</span></button>
+                        <button class="button button--ghost" type="submit" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>><span>Start setup mode</span></button>
                     </form>
                     <form method="post" action="dashboard.php" onsubmit="return confirm('Turn WiFi off? The board will restart into setup AP mode and will not be reachable from this dashboard until reconfigured.');">
                         <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
                         <input type="hidden" name="action" value="wifi_off">
-                        <button class="button button--ghost" type="submit"><span>Turn WiFi off</span></button>
+                        <button class="button button--ghost" type="submit" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>><span>Turn WiFi off</span></button>
                     </form>
                 </div>
 
@@ -804,6 +830,11 @@ $setupApPassword = 'homeautomation';
         }
 
         function setOnlineUI(online, lastSeenDisplay) {
+            currentOnline = online;
+            document.querySelectorAll('[data-offline-control]').forEach((el) => {
+                el.disabled = !online;
+                el.setAttribute('aria-disabled', online ? 'false' : 'true');
+            });
             document.querySelectorAll('.dash-avatar-status').forEach((el) => {
                 el.classList.toggle('is-online', online);
                 el.classList.toggle('is-offline', !online);
@@ -882,6 +913,7 @@ $setupApPassword = 'homeautomation';
         }
 
         const csrfToken = <?= json_encode((string) $_SESSION['csrf_token']) ?>;
+        let currentOnline = <?= json_encode($deviceOnline) ?>;
         document.querySelectorAll('.qa-run-btn').forEach((btn) => {
             btn.addEventListener('click', async () => {
                 const qaId = btn.dataset.qaId;
@@ -904,7 +936,10 @@ $setupApPassword = 'homeautomation';
                 try {
                     const res = await fetch('dashboard.php', { method: 'POST', body: fd, credentials: 'same-origin' });
                     const data = await res.json();
-                    if (!data.ok) throw new Error(data.error || 'failed');
+                    if (!res.ok || !data.ok) {
+                        if (res.status === 409 || data.error === 'device_offline') setOnlineUI(false, document.querySelector('[data-device-last-seen]')?.textContent || null);
+                        throw new Error(data.error || 'failed');
+                    }
                     (data.devices || []).forEach((d) => setDeviceUI(String(d.id), Number(d.is_on) === 1));
                     updateDeviceStats();
                 } catch (_) {
@@ -912,7 +947,7 @@ $setupApPassword = 'homeautomation';
                     btn.classList.add('qa-run-btn--error');
                     setTimeout(() => btn.classList.remove('qa-run-btn--error'), 800);
                 } finally {
-                    btn.disabled = false;
+                    btn.disabled = !currentOnline;
                     setTimeout(() => btn.classList.remove('is-active'), 450);
                 }
             });
@@ -970,7 +1005,10 @@ $setupApPassword = 'homeautomation';
                 try {
                     const res = await fetch('dashboard.php', { method: 'POST', body: fd, credentials: 'same-origin' });
                     const data = await res.json();
-                    if (!data.ok) throw new Error('toggle failed');
+                    if (!res.ok || !data.ok) {
+                        if (res.status === 409 || data.error === 'device_offline') setOnlineUI(false, document.querySelector('[data-device-last-seen]')?.textContent || null);
+                        throw new Error('toggle failed');
+                    }
                     const confirmed = Number(data.is_on) === 1;
                     if (!queued) {
                         desiredOn = confirmed;
@@ -989,6 +1027,7 @@ $setupApPassword = 'homeautomation';
 
             form.addEventListener('submit', (e) => {
                 e.preventDefault();
+                if (btn.disabled) return;
                 desiredOn = !btn.classList.contains('is-on');
                 applyUI(desiredOn);
                 flush();

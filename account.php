@@ -19,6 +19,14 @@ function ha_escape(string $value): string
     return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
 }
 
+function ha_account_device_online(PDO $pdo, int $userId): bool
+{
+    $stmt = $pdo->prepare('SELECT TIMESTAMPDIFF(SECOND, last_seen, NOW()) AS age_seconds FROM device_codes WHERE user_id = :user_id ORDER BY id ASC LIMIT 1');
+    $stmt->execute(['user_id' => $userId]);
+    $age = $stmt->fetchColumn();
+    return $age !== false && $age !== null && (int) $age >= 0 && (int) $age <= 15;
+}
+
 $userId = (int) ($_SESSION['user']['id'] ?? 0);
 if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
@@ -61,9 +69,19 @@ $quickActions = [];
 $quickActionDeviceMap = [];
 $timers = [];
 $timerTimezoneSupported = false;
+$systemOnline = false;
+if ($pdo instanceof PDO) {
+    try {
+        $systemOnline = ha_account_device_online($pdo, $userId);
+    } catch (Throwable $e) {
+        error_log('[account:presence] ' . $e->getMessage());
+    }
+}
 if ($pdo instanceof PDO) {
     $timerTimezoneSupported = ha_timer_ensure_timezone_column($pdo);
-    try { ha_apply_due_timers($pdo, $userId); } catch (Throwable $e) { error_log('[account:apply-timers] ' . $e->getMessage()); }
+    if ($systemOnline) {
+        try { ha_apply_due_timers($pdo, $userId); } catch (Throwable $e) { error_log('[account:apply-timers] ' . $e->getMessage()); }
+    }
     try {
         $stmt = $pdo->prepare('SELECT id, channel, name, is_on FROM devices WHERE user_id = :user_id ORDER BY channel ASC, id ASC');
         $stmt->execute(['user_id' => $userId]);
@@ -101,6 +119,21 @@ if ($pdo instanceof PDO) {
     }
 }
 
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
+    $pollToken = isset($_POST['csrf_token']) && is_string($_POST['csrf_token']) ? $_POST['csrf_token'] : '';
+    $pollAction = isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '';
+    if ($pollAction === 'poll_presence') {
+        header('Content-Type: application/json');
+        if (!hash_equals($_SESSION['csrf_token'], $pollToken)) {
+            header('Content-Type: application/json', true, 403);
+            echo json_encode(['ok' => false, 'error' => 'session']);
+            exit;
+        }
+        echo json_encode(['ok' => true, 'online' => $pdo instanceof PDO && ha_account_device_online($pdo, $userId)]);
+        exit;
+    }
+}
+
 if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !$errors) {
     $submittedToken = isset($_POST['csrf_token']) && is_string($_POST['csrf_token']) ? $_POST['csrf_token'] : '';
     $action = isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '';
@@ -110,8 +143,18 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !$errors) {
     if (in_array($action, ['add_quick_action', 'update_quick_action', 'delete_quick_action'], true)) { $view = 'quick-actions'; $qaTab = 'actions'; }
     if (in_array($action, ['add_timer', 'update_timer', 'delete_timer', 'toggle_timer_enabled'], true)) { $view = 'quick-actions'; $qaTab = 'timers'; }
     if (in_array($action, ['new_support_thread', 'reply_support_thread'], true)) { $view = 'messages'; }
+    $qaControlActions = ['add_quick_action', 'update_quick_action', 'delete_quick_action', 'add_timer', 'update_timer', 'delete_timer', 'toggle_timer_enabled'];
+    $systemOnlineNow = $pdo instanceof PDO && ha_account_device_online($pdo, $userId);
+    $offlineControlsBlocked = in_array($action, $qaControlActions, true) && !$systemOnlineNow;
     if (!hash_equals($_SESSION['csrf_token'], $submittedToken)) {
         $errors[] = 'Your session expired. Please try again.';
+    } elseif ($offlineControlsBlocked) {
+        if (isset($_POST['ajax']) && (string) $_POST['ajax'] === '1') {
+            header('Content-Type: application/json', true, 409);
+            echo json_encode(['ok' => false, 'error' => 'device_offline']);
+            exit;
+        }
+        $errors[] = 'System is offline. Quick actions and timers are unavailable until the ESP32 is online.';
     } elseif ($action === 'update_profile') {
         $firstName = isset($_POST['first_name']) && is_string($_POST['first_name']) ? trim($_POST['first_name']) : '';
         $lastName = isset($_POST['last_name']) && is_string($_POST['last_name']) ? trim($_POST['last_name']) : '';
@@ -445,17 +488,6 @@ $lastName = (string) $user['last_name'];
 $email = (string) $user['email'];
 $mobile = (string) $user['mobile_number'];
 $initial = strtoupper(substr($name, 0, 1));
-$systemOnline = false;
-if ($pdo instanceof PDO) {
-    try {
-        $presenceStmt = $pdo->prepare("SELECT TIMESTAMPDIFF(SECOND, last_seen, NOW()) AS age_seconds FROM device_codes WHERE user_id = :user_id ORDER BY id ASC LIMIT 1");
-        $presenceStmt->execute(['user_id' => $userId]);
-        $presenceAge = $presenceStmt->fetchColumn();
-        $systemOnline = $presenceAge !== false && $presenceAge !== null && (int) $presenceAge >= 0 && (int) $presenceAge <= 15;
-    } catch (Throwable $e) {
-        error_log('[account:presence] ' . $e->getMessage());
-    }
-}
 $csrfToken = ha_escape((string) $_SESSION['csrf_token']);
 $errorMessage = $errors ? ha_escape($errors[0]) : '';
 $successMessage = $success !== '' ? ha_escape($success) : '';
@@ -690,12 +722,15 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                             <div class="qa-head-actions">
                                 <span class="dash-badge"><?= $qaTab === 'timers' ? (count($timers) . ' / ' . $maxTimers) : (count($quickActions) . ' / ' . $maxQuickActions) ?></span>
                                 <?php if ($qaTab === 'actions' && count($quickActions) < $maxQuickActions): ?>
-                                    <button class="qa-add-btn" type="button" id="qa-add-open" aria-label="Add quick action" aria-haspopup="dialog" aria-controls="qa-add-modal"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+                                    <button class="qa-add-btn" type="button" id="qa-add-open" data-offline-control <?= $systemOnline ? '' : 'disabled aria-disabled="true"' ?> aria-label="Add quick action" aria-haspopup="dialog" aria-controls="qa-add-modal"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
                                 <?php elseif ($qaTab === 'timers' && count($timers) < $maxTimers): ?>
-                                    <button class="qa-add-btn" type="button" id="timer-add-open" aria-label="Add timer" aria-haspopup="dialog" aria-controls="timer-add-modal"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+                                    <button class="qa-add-btn" type="button" id="timer-add-open" data-offline-control <?= $systemOnline ? '' : 'disabled aria-disabled="true"' ?> aria-label="Add timer" aria-haspopup="dialog" aria-controls="timer-add-modal"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
                                 <?php endif; ?>
                             </div>
                         </div>
+                        <?php if (!$systemOnline): ?>
+                            <div class="alert" role="status" style="margin-bottom:16px;"><span>System is offline. Quick actions and timers are unavailable until the ESP32 reconnects.</span></div>
+                        <?php endif; ?>
                         <div class="qa-tabs" role="tablist" aria-label="Quick actions and timers">
                             <a class="qa-tab <?= $qaTab === 'actions' ? 'is-active' : '' ?>" href="account.php?view=quick-actions&tab=actions">Quick Actions</a>
                             <a class="qa-tab <?= $qaTab === 'timers' ? 'is-active' : '' ?>" href="account.php?view=quick-actions&tab=timers">Timers</a>
@@ -715,6 +750,7 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                             </summary>
                                             <div class="qa-item__body">
                                                 <form method="post" action="account.php?view=quick-actions&tab=actions" class="login-form qa-form" novalidate>
+                                                    <fieldset class="offline-fieldset" data-offline-control <?= $systemOnline ? '' : 'disabled' ?>>
                                                     <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>"><input type="hidden" name="action" value="update_quick_action"><input type="hidden" name="quick_action_id" value="<?= $qid ?>">
                                                     <div class="field-row">
                                                         <div class="field"><input id="qa_name_<?= $qid ?>" name="qa_name" type="text" maxlength="60" placeholder=" " required value="<?= ha_escape((string) $qa['name']) ?>"><label for="qa_name_<?= $qid ?>">Action name</label></div>
@@ -727,8 +763,9 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                                         <?php endforeach; endif; ?>
                                                     </div>
                                                     <div class="qa-form__actions"><button class="button add-device-btn" type="submit"><span>Save changes</span></button></div>
+                                                    </fieldset>
                                                 </form>
-                                                <form method="post" action="account.php?view=quick-actions&tab=actions" class="qa-delete-form" onsubmit="return confirm('Delete this quick action?');"><input type="hidden" name="csrf_token" value="<?= $csrfToken ?>"><input type="hidden" name="action" value="delete_quick_action"><input type="hidden" name="quick_action_id" value="<?= $qid ?>"><button class="qa-delete-btn" type="submit">Delete quick action</button></form>
+                                                <form method="post" action="account.php?view=quick-actions&tab=actions" class="qa-delete-form" onsubmit="return confirm('Delete this quick action?');"><input type="hidden" name="csrf_token" value="<?= $csrfToken ?>"><input type="hidden" name="action" value="delete_quick_action"><input type="hidden" name="quick_action_id" value="<?= $qid ?>"><button class="qa-delete-btn" type="submit" data-offline-control <?= $systemOnline ? '' : 'disabled aria-disabled="true"' ?>>Delete quick action</button></form>
                                             </div>
                                         </details>
                                     <?php endforeach; ?>
@@ -748,6 +785,7 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                             </summary>
                                             <div class="qa-item__body">
                                                 <form method="post" action="account.php?view=quick-actions&tab=timers" class="login-form qa-form timer-form" novalidate data-timer-form>
+                                                    <fieldset class="offline-fieldset" data-offline-control <?= $systemOnline ? '' : 'disabled' ?>>
                                                     <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>"><input type="hidden" name="action" value="update_timer"><input type="hidden" name="timer_id" value="<?= $tid ?>">
                                                     <div class="field-row"><div class="field"><input id="timer_name_<?= $tid ?>" name="timer_name" type="text" maxlength="60" placeholder=" " value="<?= ha_escape((string)$t['name']) ?>"><label for="timer_name_<?= $tid ?>">Timer name (optional)</label></div><div class="field"><select id="timer_device_<?= $tid ?>" name="timer_device_id" class="qa-select" required><?php foreach ($devices as $d): $did=(int)$d['id']; ?><option value="<?= $did ?>" <?= (int)$t['device_id']===$did?'selected':'' ?>><?= ha_escape((string)$d['name']) ?> (Ch <?= (int)$d['channel'] ?>)</option><?php endforeach; ?></select><label for="timer_device_<?= $tid ?>">Device</label></div></div>
                                                     <div class="timer-schedule"><label class="timer-radio"><input type="radio" name="schedule_type" value="daily" <?= $tSchedule==='daily'?'checked':'' ?> data-schedule-type><span>Daily</span></label><label class="timer-radio"><input type="radio" name="schedule_type" value="custom" <?= $tSchedule==='custom'?'checked':'' ?> data-schedule-type><span>Custom days</span></label></div>
@@ -757,10 +795,11 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                                     <div class="field-row timer-time-row <?= $tAllDay?'is-hidden':'' ?>" data-time-wrap><div class="field"><input id="timer_start_<?= $tid ?>" name="start_time" type="time" value="<?= ha_escape($tStart) ?>" <?= $tAllDay?'':'required' ?>><label for="timer_start_<?= $tid ?>">Start time</label></div><div class="field"><input id="timer_end_<?= $tid ?>" name="end_time" type="time" value="<?= ha_escape($tEnd) ?>" <?= $tAllDay?'':'required' ?>><label for="timer_end_<?= $tid ?>">End time</label></div></div>
                                                     <p class="timer-hint">Timer turns device ON at start and OFF at end. Overnight ranges supported. Timers override quick actions. Times use Philippine Time by default, or choose this device's time zone.</p>
                                                     <div class="qa-form__actions"><button class="button add-device-btn" type="submit"><span>Save timer</span></button></div>
+                                                    </fieldset>
                                                 </form>
                                                 <div class="timer-item__footer">
-                                                    <form method="post" action="account.php?view=quick-actions&tab=timers" class="timer-toggle-form" data-timer-toggle-form><input type="hidden" name="csrf_token" value="<?= $csrfToken ?>"><input type="hidden" name="action" value="toggle_timer_enabled"><input type="hidden" name="timer_id" value="<?= $tid ?>"><input type="hidden" name="enabled" value="<?= $tEnabled?'1':'0' ?>" data-timer-enabled-input><label class="timer-enable"><span>Enabled</span><button class="toggle <?= $tEnabled?'is-on':'' ?>" type="button" role="switch" aria-checked="<?= $tEnabled?'true':'false' ?>" data-timer-enabled-toggle><span class="toggle__thumb"></span></button></label></form>
-                                                    <form method="post" action="account.php?view=quick-actions&tab=timers" class="qa-delete-form" onsubmit="return confirm('Delete this timer?');"><input type="hidden" name="csrf_token" value="<?= $csrfToken ?>"><input type="hidden" name="action" value="delete_timer"><input type="hidden" name="timer_id" value="<?= $tid ?>"><button class="qa-delete-btn" type="submit">Delete timer</button></form>
+                                                    <form method="post" action="account.php?view=quick-actions&tab=timers" class="timer-toggle-form" data-timer-toggle-form><input type="hidden" name="csrf_token" value="<?= $csrfToken ?>"><input type="hidden" name="action" value="toggle_timer_enabled"><input type="hidden" name="timer_id" value="<?= $tid ?>"><input type="hidden" name="enabled" value="<?= $tEnabled?'1':'0' ?>" data-timer-enabled-input><label class="timer-enable"><span>Enabled</span><button class="toggle <?= $tEnabled?'is-on':'' ?>" type="button" role="switch" aria-checked="<?= $tEnabled?'true':'false' ?>" data-timer-enabled-toggle data-offline-control <?= $systemOnline ? '' : 'disabled aria-disabled="true"' ?>><span class="toggle__thumb"></span></button></label></form>
+                                                    <form method="post" action="account.php?view=quick-actions&tab=timers" class="qa-delete-form" onsubmit="return confirm('Delete this timer?');"><input type="hidden" name="csrf_token" value="<?= $csrfToken ?>"><input type="hidden" name="action" value="delete_timer"><input type="hidden" name="timer_id" value="<?= $tid ?>"><button class="qa-delete-btn" type="submit" data-offline-control <?= $systemOnline ? '' : 'disabled aria-disabled="true"' ?>>Delete timer</button></form>
                                                 </div>
                                             </div>
                                         </details>
@@ -777,10 +816,12 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                             <?php if (count($quickActions) >= $maxQuickActions): ?><div class="alert alert--info"><span>You've reached the maximum of <?= $maxQuickActions ?> quick actions.</span></div>
                             <?php else: ?>
                                 <form method="post" action="account.php?view=quick-actions&tab=actions" class="login-form qa-form" novalidate>
+                                    <fieldset class="offline-fieldset" data-offline-control <?= $systemOnline ? '' : 'disabled' ?>>
                                     <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>"><input type="hidden" name="action" value="add_quick_action">
                                     <div class="field-row"><div class="field"><input id="qa_name_new" name="qa_name" type="text" maxlength="60" placeholder=" " required><label for="qa_name_new">Action name</label></div><div class="field qa-icon-field"><div class="qa-icon-picker" data-icon-picker><span class="qa-icon-picker__preview" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><?= $qaIconPaths['bolt'] ?></svg></span><select id="qa_icon_new" name="qa_icon" class="qa-select qa-icon-picker__select" data-icon-select><?php foreach ($quickActionIcons as $ic): ?><option value="<?= ha_escape($ic) ?>"><?= ha_escape($qaIconLabels[$ic] ?? ucfirst($ic)) ?></option><?php endforeach; ?></select></div><label for="qa_icon_new" class="sr-only">Icon</label></div></div>
                                     <div class="qa-devices"><p class="qa-devices__label">Device actions <span>(enable devices to include in this action)</span></p><?php if (!$devices): ?><p class="qa-devices__empty">No devices available. <a class="text-link" href="dashboard.php">Add devices on the dashboard first</a>.</p><?php else: foreach ($devices as $d): $did=(int)$d['id']; ?><div class="qa-device-row" data-qa-device-row><label class="qa-device-row__include"><input type="checkbox" name="qa_device_enabled[<?= $did ?>]" value="1" data-qa-include><span class="qa-device-row__name"><?= ha_escape((string)$d['name']) ?><small>Channel <?= (int)$d['channel'] ?></small></span></label><div class="qa-device-row__state"><span class="qa-device-row__state-label" data-qa-state-label>Off</span><input type="hidden" name="qa_device_state[<?= $did ?>]" value="0" data-qa-state><button class="toggle" type="button" role="switch" aria-checked="false" data-qa-toggle disabled><span class="toggle__thumb"></span></button></div></div><?php endforeach; endif; ?></div>
                                     <div class="qa-form__actions"><button class="button add-device-btn" type="button" data-qa-modal-close><span>Cancel</span></button><button class="button" type="submit" <?= !$devices?'disabled':'' ?>><span>Create action</span></button></div>
+                                    </fieldset>
                                 </form>
                             <?php endif; ?>
                         </div>
@@ -794,6 +835,7 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                             <?php elseif (!$devices): ?><div class="alert alert--info"><span>No devices available. <a class="text-link" href="dashboard.php">Add a device first</a>.</span></div>
                             <?php else: ?>
                                 <form method="post" action="account.php?view=quick-actions&tab=timers" class="login-form qa-form timer-form" novalidate data-timer-form>
+                                    <fieldset class="offline-fieldset" data-offline-control <?= $systemOnline ? '' : 'disabled' ?>>
                                     <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>"><input type="hidden" name="action" value="add_timer">
                                     <div class="field-row"><div class="field"><input id="timer_name_new" name="timer_name" type="text" maxlength="60" placeholder=" "><label for="timer_name_new">Timer name (optional)</label></div><div class="field"><select id="timer_device_new" name="timer_device_id" class="qa-select" required><?php foreach ($devices as $d): ?><option value="<?= (int)$d['id'] ?>"><?= ha_escape((string)$d['name']) ?> (Ch <?= (int)$d['channel'] ?>)</option><?php endforeach; ?></select><label for="timer_device_new">Device</label></div></div>
                                     <div class="timer-schedule"><label class="timer-radio"><input type="radio" name="schedule_type" value="daily" checked data-schedule-type><span>Daily</span></label><label class="timer-radio"><input type="radio" name="schedule_type" value="custom" data-schedule-type><span>Custom days</span></label></div>
@@ -803,6 +845,7 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                     <div class="field-row timer-time-row" data-time-wrap><div class="field"><input id="timer_start_new" name="start_time" type="time" required><label for="timer_start_new">Start time</label></div><div class="field"><input id="timer_end_new" name="end_time" type="time" required><label for="timer_end_new">End time</label></div></div>
                                     <p class="timer-hint">Timer turns device ON at start and OFF at end. Overnight ranges supported. Timers override quick actions. Times use Philippine Time by default, or choose this device's time zone.</p>
                                     <div class="qa-form__actions"><button class="button add-device-btn" type="button" data-timer-modal-close><span>Cancel</span></button><button class="button" type="submit"><span>Create timer</span></button></div>
+                                    </fieldset>
                                 </form>
                             <?php endif; ?>
                         </div>
@@ -923,6 +966,27 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
             });
         });
         const qaIconPaths = <?= json_encode($qaIconPaths ?? []) ?>;
+        const accountCsrfToken = <?= json_encode((string) $_SESSION['csrf_token']) ?>;
+        let accountOnline = <?= json_encode($systemOnline) ?>;
+        const setAccountOnline = (online) => {
+            accountOnline = online;
+            document.querySelectorAll('[data-offline-control]').forEach((el) => {
+                el.disabled = !online;
+                if (el.tagName !== 'FIELDSET') el.setAttribute('aria-disabled', online ? 'false' : 'true');
+            });
+        };
+        const pollPresence = async () => {
+            const fd = new FormData();
+            fd.append('csrf_token', accountCsrfToken);
+            fd.append('action', 'poll_presence');
+            try {
+                const res = await fetch('account.php', { method: 'POST', body: fd, credentials: 'same-origin' });
+                const data = await res.json();
+                if (data.ok && typeof data.online === 'boolean') setAccountOnline(data.online);
+            } catch (_) {}
+        };
+        pollPresence();
+        setInterval(pollPresence, 5000);
         document.querySelectorAll('[data-icon-picker]').forEach((picker) => {
             const select = picker.querySelector('[data-icon-select]');
             const preview = picker.querySelector('.qa-icon-picker__preview svg');
@@ -933,14 +997,14 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
         });
         const qaModal = document.getElementById('qa-add-modal');
         const qaAddOpen = document.getElementById('qa-add-open');
-        const openQaModal = () => { if (!qaModal) return; qaModal.classList.add('is-open'); qaModal.setAttribute('aria-hidden','false'); document.body.classList.add('qa-modal-open'); setTimeout(() => qaModal.querySelector('input[name="qa_name"]')?.focus(), 60); };
+        const openQaModal = () => { if (!qaModal || !accountOnline || qaAddOpen?.disabled) return; qaModal.classList.add('is-open'); qaModal.setAttribute('aria-hidden','false'); document.body.classList.add('qa-modal-open'); setTimeout(() => qaModal.querySelector('input[name="qa_name"]')?.focus(), 60); };
         const closeQaModal = () => { if (!qaModal) return; qaModal.classList.remove('is-open'); qaModal.setAttribute('aria-hidden','true'); document.body.classList.remove('qa-modal-open'); qaAddOpen?.focus(); };
         qaAddOpen?.addEventListener('click', openQaModal);
         qaModal?.querySelectorAll('[data-qa-modal-close]').forEach((el) => el.addEventListener('click', closeQaModal));
 
         const timerModal = document.getElementById('timer-add-modal');
         const timerAddOpen = document.getElementById('timer-add-open');
-        const openTimerModal = () => { if (!timerModal) return; timerModal.classList.add('is-open'); timerModal.setAttribute('aria-hidden','false'); document.body.classList.add('qa-modal-open'); setTimeout(() => timerModal.querySelector('input[name="timer_name"],select[name="timer_device_id"]')?.focus(), 60); };
+        const openTimerModal = () => { if (!timerModal || !accountOnline || timerAddOpen?.disabled) return; timerModal.classList.add('is-open'); timerModal.setAttribute('aria-hidden','false'); document.body.classList.add('qa-modal-open'); setTimeout(() => timerModal.querySelector('input[name="timer_name"],select[name="timer_device_id"]')?.focus(), 60); };
         const closeTimerModal = () => { if (!timerModal) return; timerModal.classList.remove('is-open'); timerModal.setAttribute('aria-hidden','true'); document.body.classList.remove('qa-modal-open'); timerAddOpen?.focus(); };
         timerAddOpen?.addEventListener('click', openTimerModal);
         timerModal?.querySelectorAll('[data-timer-modal-close]').forEach((el) => el.addEventListener('click', closeTimerModal));
@@ -985,14 +1049,26 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
         document.querySelectorAll('[data-timer-enabled-toggle]').forEach((btn) => {
             btn.addEventListener('click', async () => {
                 const form = btn.closest('[data-timer-toggle-form]');
-                if (!form) return;
+                if (!form || !accountOnline || btn.disabled) return;
                 const input = form.querySelector('[data-timer-enabled-input]');
+                const previous = input.value;
                 const next = btn.classList.contains('is-on') ? '0' : '1';
                 input.value = next;
                 btn.classList.toggle('is-on', next === '1');
                 btn.setAttribute('aria-checked', next === '1' ? 'true' : 'false');
                 const fd = new FormData(form); fd.append('ajax','1');
-                try { await fetch(form.action, { method:'POST', body: fd, credentials:'same-origin' }); } catch (_) { form.submit(); }
+                try {
+                    const res = await fetch(form.action, { method:'POST', body: fd, credentials:'same-origin' });
+                    const data = await res.json();
+                    if (!res.ok || !data.ok) {
+                        if (res.status === 409 || data.error === 'device_offline') setAccountOnline(false);
+                        throw new Error('toggle failed');
+                    }
+                } catch (_) {
+                    input.value = previous;
+                    btn.classList.toggle('is-on', previous === '1');
+                    btn.setAttribute('aria-checked', previous === '1' ? 'true' : 'false');
+                }
             });
         });
         document.querySelectorAll('[data-qa-device-row]').forEach((row) => {
@@ -1007,12 +1083,12 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                 row.classList.toggle('is-included', enabled);
                 toggle.classList.toggle('is-on', on);
                 toggle.setAttribute('aria-checked', on ? 'true' : 'false');
-                toggle.disabled = !enabled;
+                toggle.disabled = !enabled || !accountOnline;
                 if (label) label.textContent = on ? 'On' : 'Off';
             };
             include.addEventListener('change', sync);
             toggle.addEventListener('click', () => {
-                if (toggle.disabled) return;
+                if (!accountOnline || toggle.disabled) return;
                 state.value = state.value === '1' ? '0' : '1';
                 sync();
             });
