@@ -94,7 +94,6 @@ function ha_db(): PDO
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         PDO::ATTR_EMULATE_PREPARES => false,
-        PDO::ATTR_TIMEOUT => 5,
     ];
 
     // Only use a CA file that really exists on this machine. A path left over
@@ -106,7 +105,6 @@ function ha_db(): PDO
             ? $sslCa
             : __DIR__ . DIRECTORY_SEPARATOR . $sslCa;
     }
-    $caCandidates[] = __DIR__ . DIRECTORY_SEPARATOR . 'isrgrootx1.pem';
     $iniCa = ini_get('openssl.cafile');
     if (is_string($iniCa) && $iniCa !== '') {
         $caCandidates[] = $iniCa;
