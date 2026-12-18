@@ -21,10 +21,12 @@ function ha_escape(string $value): string
 
 function ha_account_device_online(PDO $pdo, int $userId): bool
 {
-    $stmt = $pdo->prepare('SELECT TIMESTAMPDIFF(SECOND, last_seen, NOW()) AS age_seconds FROM device_codes WHERE user_id = :user_id ORDER BY id ASC LIMIT 1');
+    $stmt = $pdo->prepare('SELECT TIMESTAMPDIFF(SECOND, last_seen, NOW()) AS age_seconds, wifi_enabled, wifi_mode FROM device_codes WHERE user_id = :user_id ORDER BY id ASC LIMIT 1');
     $stmt->execute(['user_id' => $userId]);
-    $age = $stmt->fetchColumn();
-    return $age !== false && $age !== null && (int) $age >= 0 && (int) $age <= 15;
+    $row = $stmt->fetch();
+    if (!$row || $row['age_seconds'] === null) return false;
+    $age = (int) $row['age_seconds'];
+    return $age >= 0 && $age <= 15 && (int) $row['wifi_enabled'] === 1 && ($row['wifi_mode'] === null || $row['wifi_mode'] !== 'ap');
 }
 
 $userId = (int) ($_SESSION['user']['id'] ?? 0);
@@ -728,9 +730,7 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                 <?php endif; ?>
                             </div>
                         </div>
-                        <?php if (!$systemOnline): ?>
-                            <div class="alert" role="status" style="margin-bottom:16px;"><span>System is offline. Quick actions and timers are unavailable until the ESP32 reconnects.</span></div>
-                        <?php endif; ?>
+                        <div class="alert" role="status" data-offline-alert <?= $systemOnline ? 'hidden' : '' ?> style="margin-bottom:16px;"><span>System is offline. Quick actions and timers are unavailable until the ESP32 reconnects.</span></div>
                         <div class="qa-tabs" role="tablist" aria-label="Quick actions and timers">
                             <a class="qa-tab <?= $qaTab === 'actions' ? 'is-active' : '' ?>" href="account.php?view=quick-actions&tab=actions">Quick Actions</a>
                             <a class="qa-tab <?= $qaTab === 'timers' ? 'is-active' : '' ?>" href="account.php?view=quick-actions&tab=timers">Timers</a>
@@ -968,12 +968,17 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
         const qaIconPaths = <?= json_encode($qaIconPaths ?? []) ?>;
         const accountCsrfToken = <?= json_encode((string) $_SESSION['csrf_token']) ?>;
         let accountOnline = <?= json_encode($systemOnline) ?>;
+        const qaRowSyncs = [];
+        const syncQaRows = () => qaRowSyncs.forEach((sync) => sync());
         const setAccountOnline = (online) => {
             accountOnline = online;
             document.querySelectorAll('[data-offline-control]').forEach((el) => {
-                el.disabled = !online;
+                if ('disabled' in el) el.disabled = !online;
                 if (el.tagName !== 'FIELDSET') el.setAttribute('aria-disabled', online ? 'false' : 'true');
             });
+            syncQaRows();
+            const alert = document.querySelector('[data-offline-alert]');
+            if (alert) alert.hidden = online;
         };
         const pollPresence = async () => {
             const fd = new FormData();
@@ -1086,6 +1091,7 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                 toggle.disabled = !enabled || !accountOnline;
                 if (label) label.textContent = on ? 'On' : 'Off';
             };
+            qaRowSyncs.push(sync);
             include.addEventListener('change', sync);
             toggle.addEventListener('click', () => {
                 if (!accountOnline || toggle.disabled) return;

@@ -133,7 +133,7 @@ if ($method === 'POST') {
                 'UPDATE device_codes
                  SET wifi_ssid = :wifi_ssid, ip_address = :ip_address, wifi_rssi = :wifi_rssi,
                      wifi_enabled = :wifi_enabled, wifi_mode = :wifi_mode,
-                     status_at = NOW(), last_seen = NOW()
+                     status_at = NOW()
                  WHERE id = :id'
             );
             $stmt->execute([
@@ -236,9 +236,6 @@ if ($method === 'POST') {
             'user_id' => $userId,
         ]);
 
-        $touch = $pdo->prepare('UPDATE device_codes SET last_seen = NOW() WHERE id = :id');
-        $touch->execute(['id' => (int) $codeRow['id']]);
-
         $pdo->commit();
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
@@ -263,14 +260,14 @@ if ($method === 'POST') {
 
 $commands = [];
 try {
-    $touch = $pdo->prepare('UPDATE device_codes SET last_seen = NOW() WHERE id = :id');
-    $touch->execute(['id' => (int) $codeRow['id']]);
-
     $stmt = $pdo->prepare('SELECT channel, name, is_on FROM devices WHERE user_id = :user_id ORDER BY channel ASC');
     $stmt->execute(['user_id' => $userId]);
     $rows = $stmt->fetchAll();
 
     if (isset($_GET['poll']) && $_GET['poll'] === '1') {
+        $touch = $pdo->prepare('UPDATE device_codes SET last_seen = NOW() WHERE id = :id');
+        $touch->execute(['id' => (int) $codeRow['id']]);
+
         $expire = $pdo->prepare(
             'UPDATE device_commands
              SET status = "expired", completed_at = NOW()

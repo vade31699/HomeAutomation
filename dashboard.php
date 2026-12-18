@@ -21,10 +21,25 @@ function ha_escape(string $value): string
 
 function ha_dashboard_device_online(PDO $pdo, int $userId): bool
 {
-    $stmt = $pdo->prepare('SELECT TIMESTAMPDIFF(SECOND, last_seen, NOW()) AS age_seconds FROM device_codes WHERE user_id = :user_id ORDER BY id ASC LIMIT 1');
+    $stmt = $pdo->prepare('SELECT TIMESTAMPDIFF(SECOND, last_seen, NOW()) AS age_seconds, wifi_enabled, wifi_mode FROM device_codes WHERE user_id = :user_id ORDER BY id ASC LIMIT 1');
     $stmt->execute(['user_id' => $userId]);
-    $age = $stmt->fetchColumn();
-    return $age !== false && $age !== null && (int) $age >= 0 && (int) $age <= 15;
+    $row = $stmt->fetch();
+    if (!$row || $row['age_seconds'] === null) return false;
+    $age = (int) $row['age_seconds'];
+    return $age >= 0 && $age <= 15 && (int) $row['wifi_enabled'] === 1 && ($row['wifi_mode'] === null || $row['wifi_mode'] !== 'ap');
+}
+
+function ha_mark_device_offline(PDO $pdo, int $deviceCodeId, ?bool $wifiEnabled = null): void
+{
+    $sql = 'UPDATE device_codes SET last_seen = NULL';
+    $params = ['id' => $deviceCodeId];
+    if ($wifiEnabled !== null) {
+        $sql .= ', wifi_enabled = :wifi_enabled';
+        $params['wifi_enabled'] = $wifiEnabled ? 1 : 0;
+    }
+    $sql .= ' WHERE id = :id';
+    $stmt = $pdo->prepare($sql);
+    $stmt->execute($params);
 }
 
 function ha_queue_device_command(PDO $pdo, int $deviceCodeId, string $command, array $payload = [], int $ttlSeconds = 120): int
@@ -67,7 +82,6 @@ try {
     $errors[] = 'Database connection failed.';
 }
 
-$systemOnline = $pdo instanceof PDO;
 
 $supportUnread = 0;
 if ($pdo instanceof PDO) {
@@ -88,7 +102,9 @@ if ($pdo instanceof PDO) {
         if ($loadedCode) {
             $lastSeen = $loadedCode['last_seen'];
             $lastSeenAge = $loadedCode['last_seen_age'] !== null ? (int) $loadedCode['last_seen_age'] : null;
-            $deviceOnline = $lastSeen !== null && $lastSeenAge !== null && $lastSeenAge >= 0 && $lastSeenAge <= 15;
+            $deviceOnline = $lastSeen !== null && $lastSeenAge !== null && $lastSeenAge >= 0 && $lastSeenAge <= 15
+                && (int) ($loadedCode['wifi_enabled'] ?? 1) === 1
+                && ($loadedCode['wifi_mode'] === null || $loadedCode['wifi_mode'] !== 'ap');
             $deviceCode = [
                 'code' => (string) $loadedCode['code'],
                 'channels' => max(1, (int) $loadedCode['channels']),
@@ -197,6 +213,7 @@ if ($pdo instanceof PDO && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                             'ssid' => $wifiSsid,
                             'password' => $wifiPassword,
                         ]);
+                        ha_mark_device_offline($pdo, (int) $loadedCode['id'], true);
                         header('Location: dashboard.php?wifi=queued');
                         exit;
                     } catch (Throwable $e) {
@@ -211,6 +228,7 @@ if ($pdo instanceof PDO && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             } else {
                 try {
                     ha_queue_device_command($pdo, (int) $loadedCode['id'], 'wifi_off');
+                    ha_mark_device_offline($pdo, (int) $loadedCode['id'], false);
                     header('Location: dashboard.php?wifi=off');
                     exit;
                 } catch (Throwable $e) {
@@ -224,6 +242,7 @@ if ($pdo instanceof PDO && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             } else {
                 try {
                     ha_queue_device_command($pdo, (int) $loadedCode['id'], 'wifi_setup');
+                    ha_mark_device_offline($pdo, (int) $loadedCode['id'], false);
                     header('Location: dashboard.php?wifi=setup');
                     exit;
                 } catch (Throwable $e) {
@@ -323,7 +342,9 @@ if ($pdo instanceof PDO && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 $presence = $presenceStmt->fetch();
                 $lastSeen = $presence && $presence['last_seen'] !== null ? (string) $presence['last_seen'] : null;
                 $lastSeenAge = $presence && $presence['last_seen_age'] !== null ? (int) $presence['last_seen_age'] : null;
-                $pollOnline = $lastSeen !== null && $lastSeenAge !== null && $lastSeenAge >= 0 && $lastSeenAge <= 15;
+                $pollOnline = $lastSeen !== null && $lastSeenAge !== null && $lastSeenAge >= 0 && $lastSeenAge <= 15
+                    && (int) ($presence['wifi_enabled'] ?? 1) === 1
+                    && ($presence['wifi_mode'] === null || $presence['wifi_mode'] !== 'ap');
                 $result['online'] = $pollOnline;
                 $result['last_seen'] = $lastSeen;
                 $result['last_seen_display'] = $presence && $presence['last_seen_display'] !== null ? (string) $presence['last_seen_display'] : null;
@@ -548,7 +569,7 @@ $setupApPassword = 'homeautomation';
                     </div>
 
                     <?php if (!$deviceOnline): ?>
-                        <div class="alert" role="status" style="margin-bottom:16px;"><span>System is offline. Controls are unavailable until the ESP32 reconnects.</span></div>
+                        <div class="alert" role="status" data-offline-alert <?= $deviceOnline ? 'hidden' : '' ?> style="margin-bottom:16px;"><span>System is offline. Controls are unavailable until the ESP32 reconnects.</span></div>
                     <?php endif; ?>
 
                     <?php if ($errorMessage !== ''): ?>
@@ -658,7 +679,7 @@ $setupApPassword = 'homeautomation';
                     <section class="dash-card" aria-label="Quick actions">
                         <div class="dash-card__head">
                             <div><p class="eyebrow">Scenes</p><h2>Quick actions</h2></div>
-                            <a class="text-link" href="account.php?view=quick-actions">Customize</a>
+                            <a class="text-link" href="account.php?view=quick-actions" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?> style="<?= $deviceOnline ? '' : 'opacity:.45;pointer-events:none;cursor:not-allowed;' ?>">Customize</a>
                         </div>
                         <?php if (!$quickActions): ?>
                             <div class="empty-devices"><span class="empty-devices__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M13 2 4.5 13H11l-1 9 9.5-11H13l1-9Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></span><p>No quick actions yet</p><span><a class="text-link" href="account.php?view=quick-actions">Create your first quick action</a></span></div>
@@ -741,29 +762,35 @@ $setupApPassword = 'homeautomation';
                 </div>
 
                 <form method="post" action="dashboard.php" style="display:grid;gap:10px;">
-                    <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
-                    <input type="hidden" name="action" value="wifi_save">
-                    <div class="field">
-                        <input id="wifi_ssid" name="wifi_ssid" type="text" placeholder=" " maxlength="32" required value="<?= ha_escape($deviceCode['wifi_ssid'] ?? '') ?>">
-                        <label for="wifi_ssid">WiFi network name</label>
-                    </div>
-                    <div class="field">
-                        <input id="wifi_password" name="wifi_password" type="password" placeholder=" " maxlength="63" autocomplete="new-password">
-                        <label for="wifi_password">WiFi password</label>
-                    </div>
-                    <button class="button" type="submit" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>><span>Save &amp; connect</span></button>
+                    <fieldset class="offline-fieldset" data-offline-control <?= $deviceOnline ? '' : 'disabled' ?>>
+                        <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                        <input type="hidden" name="action" value="wifi_save">
+                        <div class="field">
+                            <input id="wifi_ssid" name="wifi_ssid" type="text" placeholder=" " maxlength="32" required value="<?= ha_escape($deviceCode['wifi_ssid'] ?? '') ?>">
+                            <label for="wifi_ssid">WiFi network name</label>
+                        </div>
+                        <div class="field">
+                            <input id="wifi_password" name="wifi_password" type="password" placeholder=" " maxlength="63" autocomplete="new-password">
+                            <label for="wifi_password">WiFi password</label>
+                        </div>
+                        <button class="button" type="submit"><span>Save &amp; connect</span></button>
+                    </fieldset>
                 </form>
 
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
                     <form method="post" action="dashboard.php">
-                        <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
-                        <input type="hidden" name="action" value="wifi_setup">
-                        <button class="button button--ghost" type="submit" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>><span>Start setup mode</span></button>
+                        <fieldset class="offline-fieldset" data-offline-control <?= $deviceOnline ? '' : 'disabled' ?>>
+                            <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                            <input type="hidden" name="action" value="wifi_setup">
+                            <button class="button button--ghost" type="submit"><span>Start setup mode</span></button>
+                        </fieldset>
                     </form>
                     <form method="post" action="dashboard.php" onsubmit="return confirm('Turn WiFi off? The board will restart into setup AP mode and will not be reachable from this dashboard until reconfigured.');">
-                        <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
-                        <input type="hidden" name="action" value="wifi_off">
-                        <button class="button button--ghost" type="submit" data-offline-control <?= $deviceOnline ? '' : 'disabled aria-disabled="true"' ?>><span>Turn WiFi off</span></button>
+                        <fieldset class="offline-fieldset" data-offline-control <?= $deviceOnline ? '' : 'disabled' ?>>
+                            <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                            <input type="hidden" name="action" value="wifi_off">
+                            <button class="button button--ghost" type="submit"><span>Turn WiFi off</span></button>
+                        </fieldset>
                     </form>
                 </div>
 
@@ -796,7 +823,7 @@ $setupApPassword = 'homeautomation';
 
             // Opened right after a WiFi action so the queued/saved result is visible.
             const params = new URLSearchParams(window.location.search);
-            if (params.has('wifi')) openWifiModal(true);
+            if (params.has('wifi') && !openBtn.disabled) openWifiModal(true);
         })();
     </script>
     <script>
@@ -832,8 +859,9 @@ $setupApPassword = 'homeautomation';
         function setOnlineUI(online, lastSeenDisplay) {
             currentOnline = online;
             document.querySelectorAll('[data-offline-control]').forEach((el) => {
-                el.disabled = !online;
+                if ('disabled' in el) el.disabled = !online;
                 el.setAttribute('aria-disabled', online ? 'false' : 'true');
+                if (el.classList.contains('text-link')) el.style.pointerEvents = online ? '' : 'none';
             });
             document.querySelectorAll('.dash-avatar-status').forEach((el) => {
                 el.classList.toggle('is-online', online);
@@ -848,6 +876,8 @@ $setupApPassword = 'homeautomation';
                 pill.classList.toggle('admin-pill--off', !online);
                 pill.textContent = online ? 'Online' : 'Offline';
             }
+            const alert = document.querySelector('[data-offline-alert]');
+            if (alert) alert.hidden = online;
             const wifiOpenBtn = document.getElementById('wifi-modal-open');
             if (wifiOpenBtn) {
                 wifiOpenBtn.disabled = !online;

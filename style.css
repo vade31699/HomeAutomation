@@ -939,6 +939,7 @@ html.skip-page-loader .page-loader {
 .add-device-form { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 18px; }
 .add-device-field { flex: 1; margin: 0; min-width: 0; }
 .inline-form { margin: 0; }
+.alert[hidden] { display: none; }
 .alert--info { border-color: #bfdbfe; background: #eff6ff; color: #1d4ed8; word-break: break-word; }
 .alert--success { border-color: #86efac; background: rgba(34,197,94,0.12); color: #86efac; }
 
