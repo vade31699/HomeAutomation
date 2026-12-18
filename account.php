@@ -598,20 +598,25 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                     <section class="dash-card account-settings-card">
                         <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>Choose a setting</h2></div></div>
                         <div class="account-settings-list">
-                            <a class="account-setting-row" href="account.php?view=messages">
-                                <span class="account-setting-row__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></span>
-                                <div><strong>Message and support</strong><span>Contact support and view replies</span></div>
-                                <span class="account-setting-row__chevron" aria-hidden="true">?</span>
+                            <a class="account-option account-option--inner" href="account.php?view=quick-actions">
+                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><path d="M13 2 4.5 13H11l-1 9 9.5-11H13l1-9Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></div>
+                                <div><strong>Quick actions</strong><span>Create one-tap scenes for your devices</span></div>
+                                <span class="account-option__arrow">→</span>
                             </a>
-                            <a class="account-setting-row" href="account.php?view=email">
-                                <span class="account-setting-row__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="M4 7l8 6 8-6M5 19h14a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></span>
-                                <div><strong>Change email</strong><span><?= ha_escape($currentEmail) ?></span></div>
-                                <span class="account-setting-row__chevron" aria-hidden="true">?</span>
+                            <a class="account-option account-option--inner" href="account.php?view=messages">
+                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><path d="M3.5 6.5h17v11a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z" stroke="currentColor" stroke-width="1.7"/><path d="m4 8 8 6 8-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+                                <div><strong>Messages & support</strong><span>Report a problem and read admin replies</span></div>
+                                <span class="account-option__arrow">→</span>
                             </a>
-                            <a class="account-setting-row" href="account.php?view=password">
-                                <span class="account-setting-row__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="4" y="10" width="16" height="10" rx="2.2" stroke="currentColor" stroke-width="1.8"/><path d="M8 10V7.5a4 4 0 1 1 8 0V10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
-                                <div><strong>Change password</strong><span>Update your password</span></div>
-                                <span class="account-setting-row__chevron" aria-hidden="true">?</span>
+                            <a class="account-option account-option--inner" href="account.php?view=email">
+                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="m4 7 8 6 8-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+                                <div><strong>Change email</strong><span>Update the email address for your account</span></div>
+                                <span class="account-option__arrow">→</span>
+                            </a>
+                            <a class="account-option account-option--inner" href="account.php?view=password">
+                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></div>
+                                <div><strong>Change password</strong><span>Set a new password for your account</span></div>
+                                <span class="account-option__arrow">→</span>
                             </a>
                         </div>
                     </section>
