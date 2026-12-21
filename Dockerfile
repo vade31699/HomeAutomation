@@ -1,11 +1,11 @@
 FROM php:8.3-apache
 
 # ca-certificates is what TiDB Cloud's TLS verification uses; pdo_mysql is what
-# db.php uses; rewrite is required for .htaccess to apply.
+# db.php uses; curl is used by the Brevo mailer; rewrite is required for .htaccess.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates libcurl4-openssl-dev \
     && rm -rf /var/lib/apt/lists/* \
-    && docker-php-ext-install pdo_mysql \
+    && docker-php-ext-install pdo_mysql curl \
     && a2enmod rewrite
 
 # Render routes public traffic to $PORT, which defaults to 10000

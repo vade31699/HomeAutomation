@@ -522,7 +522,16 @@ $setupApPassword = 'homeautomation';
                     <a class="dash-nav__link" href="account.php?view=profile">Account profile</a>
                     <a class="dash-nav__link" href="account.php?view=quick-actions">Quick actions</a>
                     <a class="dash-nav__link" href="account.php?view=messages">Messages<?php if ($supportUnread > 0): ?><span class="dash-nav__badge"><?= (int) $supportUnread ?></span><?php endif; ?></a>
-                    <a class="dash-nav__link" href="account.php?view=settings">Settings</a>
+                    <button class="dash-nav__link dash-nav__link--btn" type="button" data-settings-toggle aria-expanded="false" aria-controls="dash-nav-settings">
+                        <span>Settings</span>
+                        <svg class="dash-nav__caret" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                    <div class="dash-nav__sub" id="dash-nav-settings">
+                        <a class="dash-nav__link dash-nav__link--sub" href="account.php?view=messages">Messages &amp; support</a>
+                        <a class="dash-nav__link dash-nav__link--sub" href="account.php?view=email">Change email</a>
+                        <a class="dash-nav__link dash-nav__link--sub" href="account.php?view=password">Change password</a>
+                        <a class="dash-nav__link dash-nav__link--sub" href="account.php?view=2fa">2-Factor Authentication</a>
+                    </div>
                     <div class="dash-nav__divider"></div>
                     <a class="dash-nav__link dash-nav__link--danger" href="login.php?logout=1">Sign out</a>
                 </nav>
@@ -842,6 +851,10 @@ $setupApPassword = 'homeautomation';
             menuBtn.addEventListener('click', (e) => { e.stopPropagation(); const open = nav.classList.toggle('is-open'); menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); });
             document.addEventListener('click', (e) => { if (!nav.contains(e.target) && !menuBtn.contains(e.target)) closeMenu(); });
             document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+            const settingsToggle = nav.querySelector('[data-settings-toggle]');
+            const settingsSub = nav.querySelector('#dash-nav-settings');
+            const setSettingsOpen = (open) => { settingsToggle?.setAttribute('aria-expanded', open ? 'true' : 'false'); settingsSub?.classList.toggle('is-open', open); };
+            settingsToggle?.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); const open = !settingsSub?.classList.contains('is-open'); setSettingsOpen(open); });
         }
         function updateDeviceStats() {
             const toggles = document.querySelectorAll('.toggle-form .toggle');

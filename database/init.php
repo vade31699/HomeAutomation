@@ -65,6 +65,10 @@ try {
         $pdo->exec('ALTER TABLE users ADD COLUMN two_factor_enabled TINYINT(1) NOT NULL DEFAULT 0');
         echo "Added users.two_factor_enabled\n";
     }
+    if (!ha_column_exists($pdo, 'users', 'two_factor_method')) {
+        $pdo->exec("ALTER TABLE users ADD COLUMN two_factor_method VARCHAR(10) NULL DEFAULT NULL");
+        echo "Added users.two_factor_method\n";
+    }
 
     // Give every device code without a key a random secret the ESP32 can use.
     $backfilled = $pdo->exec("UPDATE device_codes SET api_key = REPLACE(UUID(), '-', '') WHERE api_key IS NULL OR api_key = ''");

@@ -8,6 +8,7 @@ if (session_status() !== PHP_SESSION_ACTIVE) {
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'db.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'timers.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'support.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'mailer.php';
 
 if (!isset($_SESSION['user']) || !is_array($_SESSION['user'])) {
     header('Location: login.php');
@@ -38,7 +39,7 @@ $errors = [];
 $success = '';
 $action = '';
 $view = isset($_GET['view']) && is_string($_GET['view']) ? $_GET['view'] : '';
-$allowedViews = ['profile', 'email', 'password', 'security', 'settings', 'quick-actions', 'messages'];
+$allowedViews = ['profile', 'email', 'password', 'security', 'settings', '2fa', 'quick-actions', 'messages'];
 if (!in_array($view, $allowedViews, true)) {
     $view = '';
 }
@@ -49,7 +50,7 @@ $maxTimers = 8;
 
 try {
     $pdo = ha_db();
-    $stmt = $pdo->prepare('SELECT first_name, last_name, email, mobile_number, created_at, two_factor_enabled FROM users WHERE id = :id LIMIT 1');
+    $stmt = $pdo->prepare('SELECT first_name, last_name, email, mobile_number, created_at, two_factor_enabled, two_factor_method FROM users WHERE id = :id LIMIT 1');
     $stmt->execute(['id' => $userId]);
     $user = $stmt->fetch();
     if (!$user) {
@@ -58,7 +59,7 @@ try {
     }
 } catch (Throwable $e) {
     error_log('[account:load] ' . $e->getMessage());
-    $user = ['first_name' => '', 'last_name' => '', 'email' => (string)($_SESSION['user']['email'] ?? ''), 'mobile_number' => '', 'created_at' => '', 'two_factor_enabled' => 0];
+    $user = ['first_name' => '', 'last_name' => '', 'email' => (string)($_SESSION['user']['email'] ?? ''), 'mobile_number' => '', 'created_at' => '', 'two_factor_enabled' => 0, 'two_factor_method' => null];
     $errors[] = 'Could not load account right now.';
 }
 
@@ -140,9 +141,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !$errors) {
     $submittedToken = isset($_POST['csrf_token']) && is_string($_POST['csrf_token']) ? $_POST['csrf_token'] : '';
     $action = isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '';
     if ($action === 'update_profile') $view = 'profile';
-    if ($action === 'update_email') $view = 'settings';
-    if ($action === 'update_password') $view = 'settings';
-    if ($action === 'toggle_two_factor') $view = 'settings';
+    if ($action === 'update_email') {
+        $view = 'email';
+        if (isset($_GET['settings']) && $_GET['settings'] === 'open') { $view = 'settings'; }
+    }
+    if ($action === 'update_password') {
+        $view = 'password';
+        if (isset($_GET['settings']) && $_GET['settings'] === 'open') { $view = 'settings'; }
+    }
+    if (in_array($action, ['start_two_factor', 'confirm_two_factor', 'disable_two_factor'], true)) $view = '2fa';
     if (in_array($action, ['add_quick_action', 'update_quick_action', 'delete_quick_action'], true)) { $view = 'quick-actions'; $qaTab = 'actions'; }
     if (in_array($action, ['add_timer', 'update_timer', 'delete_timer', 'toggle_timer_enabled'], true)) { $view = 'quick-actions'; $qaTab = 'timers'; }
     if (in_array($action, ['new_support_thread', 'reply_support_thread'], true)) { $view = 'messages'; }
@@ -241,11 +248,52 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !$errors) {
                 $errors[] = 'Could not update password.';
             }
         }
-    } elseif ($action === 'toggle_two_factor') {
-        $desired = isset($_POST['two_factor_enabled']) && (string) $_POST['two_factor_enabled'] === '1' ? 1 : 0;
+    } elseif ($action === 'start_two_factor') {
+        $method = isset($_POST['two_factor_method']) && is_string($_POST['two_factor_method']) ? trim($_POST['two_factor_method']) : '';
+        if (!in_array($method, ['email', 'phone'], true)) {
+            $errors[] = 'Choose where to receive your code.';
+        } elseif ($method === 'phone' && trim((string)($user['mobile_number'] ?? '')) === '') {
+            $errors[] = 'Add a mobile number to your profile before using phone verification.';
+        } else {
+            $code = (string) random_int(100000, 999999);
+            $_SESSION['twofa_setup'] = [
+                'method' => $method,
+                'code_hash' => hash('sha256', $code),
+                'expires_at' => time() + 600,
+                'user_id' => $userId,
+            ];
+            $dest = $method === 'email' ? (string) $user['email'] : (string) $user['mobile_number'];
+            $sent = false;
+            if ($method === 'email') {
+                $sent = ha_send_mail($dest, 'Home Automation 2FA code', "Your Home Automation verification code is: {$code}\nThis code expires in 10 minutes.");
+                if (!$sent) {
+                    error_log('[account:2fa-mail] Failed to send 2FA code email.');
+                }
+            }
+
+            if ($method !== 'email') {
+                unset($_SESSION['twofa_setup']);
+                $errors[] = 'SMS delivery is not configured. Choose email verification.';
+            } elseif (!$sent) {
+                unset($_SESSION['twofa_setup']);
+                $errors[] = 'Could not send the verification email right now. Please try again later.';
+            } else {
+                $success = 'Verification code sent to your email address. Enter it below with your password to confirm.';
+            }
+        }
+    } elseif ($action === 'confirm_two_factor') {
+        $code = isset($_POST['two_factor_code']) && is_string($_POST['two_factor_code']) ? trim($_POST['two_factor_code']) : '';
         $password = isset($_POST['current_password']) && is_string($_POST['current_password']) ? $_POST['current_password'] : '';
-        if ($password === '') {
-            $errors[] = 'Enter your current password to update 2-factor authentication.';
+        $setup = isset($_SESSION['twofa_setup']) && is_array($_SESSION['twofa_setup']) ? $_SESSION['twofa_setup'] : null;
+        if (!$setup || (int)($setup['user_id'] ?? 0) !== $userId) {
+            $errors[] = 'Start 2-factor setup first.';
+        } elseif ((int)($setup['expires_at'] ?? 0) < time()) {
+            $errors[] = 'That code expired. Send a new one.';
+            unset($_SESSION['twofa_setup']);
+        } elseif (!preg_match('/^\d{6}$/', $code) || !hash_equals((string)$setup['code_hash'], hash('sha256', $code))) {
+            $errors[] = 'Incorrect verification code.';
+        } elseif ($password === '') {
+            $errors[] = 'Enter your current password to confirm.';
         } else {
             try {
                 $stmt = $pdo->prepare('SELECT password_hash FROM users WHERE id = :id LIMIT 1');
@@ -254,14 +302,43 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !$errors) {
                 if (!$row || !password_verify($password, (string) $row['password_hash'])) {
                     $errors[] = 'Current password is incorrect.';
                 } else {
-                    $stmt = $pdo->prepare('UPDATE users SET two_factor_enabled = :enabled WHERE id = :id');
-                    $stmt->execute(['enabled' => $desired, 'id' => $userId]);
-                    $user['two_factor_enabled'] = $desired;
-                    $success = $desired ? 'Two-factor authentication enabled.' : 'Two-factor authentication disabled.';
+                    $method = (string) $setup['method'];
+                    $stmt = $pdo->prepare('UPDATE users SET two_factor_enabled = 1, two_factor_method = :method WHERE id = :id');
+                    $stmt->execute(['method' => $method, 'id' => $userId]);
+                    $user['two_factor_enabled'] = 1;
+                    $user['two_factor_method'] = $method;
+                    unset($_SESSION['twofa_setup']);
+                    $success = 'Two-factor authentication enabled.';
+                    $view = 'settings';
                 }
             } catch (Throwable $e) {
-                error_log('[account:2fa] ' . $e->getMessage());
-                $errors[] = 'Could not update 2-factor authentication.';
+                error_log('[account:2fa-confirm] ' . $e->getMessage());
+                $errors[] = 'Could not enable 2-factor authentication.';
+            }
+        }
+    } elseif ($action === 'disable_two_factor') {
+        $password = isset($_POST['current_password']) && is_string($_POST['current_password']) ? $_POST['current_password'] : '';
+        if ($password === '') {
+            $errors[] = 'Enter your current password to disable 2-factor authentication.';
+        } else {
+            try {
+                $stmt = $pdo->prepare('SELECT password_hash FROM users WHERE id = :id LIMIT 1');
+                $stmt->execute(['id' => $userId]);
+                $row = $stmt->fetch();
+                if (!$row || !password_verify($password, (string) $row['password_hash'])) {
+                    $errors[] = 'Current password is incorrect.';
+                } else {
+                    $stmt = $pdo->prepare('UPDATE users SET two_factor_enabled = 0, two_factor_method = NULL WHERE id = :id');
+                    $stmt->execute(['id' => $userId]);
+                    $user['two_factor_enabled'] = 0;
+                    $user['two_factor_method'] = null;
+                    unset($_SESSION['twofa_setup']);
+                    $success = 'Two-factor authentication disabled.';
+                    $view = 'settings';
+                }
+            } catch (Throwable $e) {
+                error_log('[account:2fa-disable] ' . $e->getMessage());
+                $errors[] = 'Could not disable 2-factor authentication.';
             }
         }
     } elseif ($action === 'add_quick_action' || $action === 'update_quick_action') {
@@ -570,7 +647,16 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                     <a class="dash-nav__link" href="account.php?view=profile">Account profile</a>
                     <a class="dash-nav__link" href="account.php?view=quick-actions">Quick actions</a>
                     <a class="dash-nav__link" href="account.php?view=messages">Messages<?php if ($supportUnread > 0): ?><span class="dash-nav__badge"><?= (int) $supportUnread ?></span><?php endif; ?></a>
-                    <a class="dash-nav__link" href="account.php?view=settings">Settings</a>
+                    <button class="dash-nav__link dash-nav__link--btn" type="button" data-settings-toggle aria-expanded="false" aria-controls="dash-nav-settings">
+                        <span>Settings</span>
+                        <svg class="dash-nav__caret" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m6 9 6 6 6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                    <div class="dash-nav__sub" id="dash-nav-settings">
+                        <a class="dash-nav__link dash-nav__link--sub" href="account.php?view=messages">Messages &amp; support</a>
+                        <a class="dash-nav__link dash-nav__link--sub" href="account.php?view=email">Change email</a>
+                        <a class="dash-nav__link dash-nav__link--sub" href="account.php?view=password">Change password</a>
+                        <a class="dash-nav__link dash-nav__link--sub" href="account.php?view=2fa">2-Factor Authentication</a>
+                    </div>
                     <div class="dash-nav__divider"></div>
                     <a class="dash-nav__link dash-nav__link--danger" href="login.php?logout=1">Sign out</a>
                 </nav>
@@ -586,15 +672,19 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                         elseif ($view === 'profile') echo 'Account profile';
                         elseif ($view === 'quick-actions') echo 'Quick actions';
                         elseif ($view === 'messages') echo 'Messages & support';
-                        elseif ($view === 'security') echo 'Account security';
+                        elseif ($view === 'email') echo 'Change email';
+                        elseif ($view === 'password') echo 'Change password';
+                        elseif ($view === '2fa') echo '2-Factor Authentication';
                         else echo 'Account settings';
                     ?></h1>
                     <p class="dash-hero__sub"><?php
                         if ($view === '') echo 'Choose an option to manage your account.';
                         elseif ($view === 'quick-actions') echo 'Create one-tap actions that set multiple devices at once.';
                         elseif ($view === 'messages') echo 'Report a problem and view replies from the admin team.';
-                        elseif ($view === 'security') echo 'Manage your email, password, and 2-factor authentication.';
-                        else echo 'Manage your account security settings.';
+                        elseif ($view === 'email') echo 'Update the email address for your account.';
+                        elseif ($view === 'password') echo 'Set a new password for your account.';
+                        elseif ($view === '2fa') echo 'Secure your account with a verification code.';
+                        else echo 'Manage your email, password, and 2-factor authentication.';
                     ?></p>
                 </div>
 
@@ -607,44 +697,55 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                 <div class="alert alert--success" role="status"><span><?= $successMessage ?></span></div>
             <?php endif; ?>
 
-            <?php if ($view === ''): ?>
+            <?php if ($view === '' || $view === 'settings' || $view === 'security'): ?>
                 <div class="account-grid account-grid--single">
+                    <?php if ($view === ''): ?>
                     <section class="dash-card account-profile-card">
                         <div class="account-profile">
                             <span class="account-profile__avatar"><?= ha_escape($initial) ?></span>
                             <div>
                                 <h2><?= ha_escape($name) ?></h2>
                                 <p><?= ha_escape($email) ?></p>
-                                <p class="account-profile__meta">Mobile: <?= ha_escape($mobile !== '' ? $mobile : 'â€”') ?></p>
+                                <p class="account-profile__meta">Mobile: <?= ha_escape($mobile !== '' ? $mobile : '—') ?></p>
                             </div>
                         </div>
                     </section>
+                    <?php endif; ?>
                     <section class="dash-card account-settings-card">
-                        <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>Choose a setting</h2></div></div>
+                        <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>Account settings</h2></div></div>
                         <div class="account-settings-list">
-                            <a class="account-option account-option--inner" href="account.php?view=quick-actions">
-                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><path d="M13 2 4.5 13H11l-1 9 9.5-11H13l1-9Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></div>
-                                <div><strong>Quick actions</strong><span>Create one-tap scenes for your devices</span></div>
-                                <span class="account-option__arrow">â†’</span>
-                            </a>
                             <a class="account-option account-option--inner" href="account.php?view=messages">
                                 <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><path d="M3.5 6.5h17v11a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z" stroke="currentColor" stroke-width="1.7"/><path d="m4 8 8 6 8-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-                                <div><strong>Messages & support</strong><span>Report a problem and read admin replies</span></div>
-                                <span class="account-option__arrow">â†’</span>
+                                <div><strong>Messages &amp; support</strong><span>Report a problem and read admin replies</span></div>
+                                <span class="account-option__arrow">&rarr;</span>
                             </a>
-                            <a class="account-option account-option--inner" href="account.php?view=settings">
-                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3 19 6v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9 12 2 2 4-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-                                <div><strong>Account settings</strong><span>Change email, password, and 2-factor authentication</span></div>
-                                <span class="account-option__arrow">â†’</span>
+                            <a class="account-option account-option--inner" href="account.php?view=email">
+                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="m4 7 8 6 8-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+                                <div><strong>Change email</strong><span><?= ha_escape($email) ?></span></div>
+                                <span class="account-option__arrow">&rarr;</span>
+                            </a>
+                            <a class="account-option account-option--inner" href="account.php?view=password">
+                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></div>
+                                <div><strong>Change password</strong><span>Update your account password</span></div>
+                                <span class="account-option__arrow">&rarr;</span>
+                            </a>
+                            <a class="account-option account-option--inner" href="account.php?view=2fa">
+                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 19 6v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9 12 2 2 4-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+                                <div>
+                                    <strong>2-Factor Authentication</strong>
+                                    <span><?= !empty($user['two_factor_enabled']) ? 'Enabled (' . ha_escape((string)($user['two_factor_method'] ?? 'email')) . ')' : 'Disabled' ?></span>
+                                </div>
+                                <span class="account-option__arrow">&rarr;</span>
                             </a>
                         </div>
                     </section>
                 </div>
-            <?php elseif ($view === 'settings' || $view === 'security' || $view === 'email' || $view === 'password'): ?>
+
+            <?php elseif ($view === 'email'): ?>
                 <div class="account-grid account-grid--single">
                     <section class="dash-card">
-                        <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>Change email</h2></div></div>
-                        <form class="login-form" method="post" action="account.php?view=settings" novalidate>
+                        <div class="dash-card__head"><div><p class="eyebrow">Account settings</p><h2>Change email</h2></div></div>
+                        <form class="login-form" method="post" action="account.php?view=email" novalidate>
                             <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
                             <input type="hidden" name="action" value="update_email">
                             <div class="field">
@@ -661,9 +762,12 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                             <button class="button" type="submit"><span>Update email</span></button>
                         </form>
                     </section>
+                </div>
+            <?php elseif ($view === 'password'): ?>
+                <div class="account-grid account-grid--single">
                     <section class="dash-card">
-                        <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>Change password</h2></div></div>
-                        <form class="login-form" method="post" action="account.php?view=settings" novalidate>
+                        <div class="dash-card__head"><div><p class="eyebrow">Account settings</p><h2>Change password</h2></div></div>
+                        <form class="login-form" method="post" action="account.php?view=password" novalidate>
                             <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
                             <input type="hidden" name="action" value="update_password">
                             <div class="field">
@@ -687,21 +791,131 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                             <button class="button" type="submit"><span>Update password</span></button>
                         </form>
                     </section>
+                </div>
+            <?php elseif ($view === '2fa'): ?>
+                <div class="account-grid account-grid--single">
                     <section class="dash-card">
-                        <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>2-Factor Authentication</h2></div></div>
-                        <p class="dash-hero__sub" style="margin-bottom:14px;"><?= !empty($user['two_factor_enabled']) ? '2-factor authentication is currently enabled.' : '2-factor authentication is currently disabled.' ?></p>
-                        <form class="login-form" method="post" action="account.php?view=settings" novalidate>
-                            <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
-                            <input type="hidden" name="action" value="toggle_two_factor">
-                            <input type="hidden" name="two_factor_enabled" value="<?= !empty($user['two_factor_enabled']) ? '0' : '1' ?>">
-                            <div class="field">
-                                <input id="twofa_current_password" name="current_password" type="password" placeholder=" " required>
-                                <label for="twofa_current_password">Current password</label>
-                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-                                <button class="password-toggle" type="button" data-password-toggle="twofa_current_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
+                        <div class="dash-card__head">
+                            <div>
+                                <p class="eyebrow">Account settings</p>
+                                <h2>2-Factor Authentication</h2>
                             </div>
-                            <button class="button" type="submit"><span><?= !empty($user['two_factor_enabled']) ? 'Disable 2-factor authentication' : 'Enable 2-factor authentication' ?></span></button>
-                        </form>
+                            <?php
+                                $twofaPending = isset($_SESSION['twofa_setup']) && is_array($_SESSION['twofa_setup']) && (int)($_SESSION['twofa_setup']['user_id'] ?? 0) === $userId && (int)($_SESSION['twofa_setup']['expires_at'] ?? 0) >= time();
+                                $twofaMethod = $twofaPending ? (string)($_SESSION['twofa_setup']['method'] ?? 'email') : ((string)($user['two_factor_method'] ?? 'email') ?: 'email');
+                                $twofaEnabled = !empty($user['two_factor_enabled']);
+                                $hasMobile = trim((string)($user['mobile_number'] ?? '')) !== '';
+                            ?>
+                            <span class="status-pill <?= $twofaEnabled ? 'status-pill--on' : '' ?>" style="margin-left:auto;">
+                                <span class="status-pill__dot"></span><?= $twofaEnabled ? 'Enabled' : 'Not enabled' ?>
+                            </span>
+                        </div>
+
+                        <div class="twofa-wrap">
+                            <div class="twofa-hero">
+                                <div class="twofa-hero__icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none"><path d="M12 3 19 6v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9 12 2 2 4-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                                </div>
+                                <div>
+                                    <h3 class="twofa-hero__title">Protect your account</h3>
+                                    <p class="twofa-hero__text">Two-factor authentication adds a one-time verification code when you sign in, so only you can access your account.</p>
+                                    <?php if ($twofaEnabled): ?>
+                                        <p class="twofa-hero__meta">Active method: <strong><?= ha_escape(ucfirst((string)($user['two_factor_method'] ?? 'email'))) ?></strong></p>
+                                    <?php endif; ?>
+                                </div>
+                            </div>
+
+                            <?php if (!$twofaEnabled): ?>
+                                <div class="twofa-steps" aria-label="Setup steps">
+                                    <span class="twofa-step is-done"><span class="twofa-step__num">1</span>Choose method</span>
+                                    <span class="twofa-step <?= $twofaPending ? 'is-active' : '' ?>"><span class="twofa-step__num">2</span>Verify code</span>
+                                    <span class="twofa-step"><span class="twofa-step__num">3</span>Secured</span>
+                                </div>
+
+                                <form method="post" action="account.php?view=2fa" novalidate class="twofa-block">
+                                    <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                                    <input type="hidden" name="action" value="start_two_factor">
+                                    <div class="twofa-block__head">
+                                        <p class="twofa-block__eyebrow">Step 1</p>
+                                        <h3>Choose delivery method</h3>
+                                        <p>Where should we send your 6-digit verification code?</p>
+                                    </div>
+                                    <div class="twofa-methods">
+                                        <label class="twofa-method <?= $twofaMethod !== 'phone' ? 'is-selected' : '' ?>">
+                                            <input class="twofa-method__radio" type="radio" name="two_factor_method" value="email" <?= $twofaMethod !== 'phone' ? 'checked' : '' ?>>
+                                            <span class="twofa-method__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="m4 7 8 6 8-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                                            <span class="twofa-method__body">
+                                                <span class="twofa-method__title">Email address</span>
+                                                <span class="twofa-method__desc"><?= ha_escape($email) ?></span>
+                                            </span>
+                                            <span class="twofa-method__check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                                        </label>
+                                        <label class="twofa-method <?= $twofaMethod === 'phone' ? 'is-selected' : '' ?> <?= $hasMobile ? '' : 'is-disabled' ?>">
+                                            <input class="twofa-method__radio" type="radio" name="two_factor_method" value="phone" <?= $twofaMethod === 'phone' ? 'checked' : '' ?> <?= $hasMobile ? '' : 'disabled' ?>>
+                                            <span class="twofa-method__icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="6.5" y="3.5" width="11" height="17" rx="2.2" stroke="currentColor" stroke-width="1.7"/><path d="M9.5 6.5h5M10.5 17.5h3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+                                            <span class="twofa-method__body">
+                                                <span class="twofa-method__title">Phone number</span>
+                                                <span class="twofa-method__desc"><?= $hasMobile ? ha_escape($mobile) : 'Add a mobile number in your profile to use this option' ?></span>
+                                            </span>
+                                            <span class="twofa-method__check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><path d="m5 12.5 4.5 4.5L19 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+                                        </label>
+                                    </div>
+                                    <div class="twofa-actions">
+                                        <button class="button" type="submit"><span><?= $twofaPending ? 'Resend code' : 'Send verification code' ?></span></button>
+                                    </div>
+                                </form>
+
+                                <?php if ($twofaPending): ?>
+                                    <div class="twofa-block twofa-block--verify">
+                                        <div class="twofa-block__head">
+                                            <p class="twofa-block__eyebrow">Step 2</p>
+                                            <h3>Confirm your code</h3>
+                                            <p>Enter the 6-digit code sent to your <?= $twofaMethod === 'phone' ? 'phone number' : 'email address' ?> and confirm with your password.</p>
+                                        </div>
+                                        <form class="login-form" method="post" action="account.php?view=2fa" novalidate>
+                                            <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                                            <input type="hidden" name="action" value="confirm_two_factor">
+                                            <div class="field">
+                                                <input id="two_factor_code" name="two_factor_code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder=" " required>
+                                                <label for="two_factor_code">6-digit verification code</label>
+                                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 19 6v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>
+                                            </div>
+                                            <div class="field">
+                                                <input id="twofa_current_password" name="current_password" type="password" placeholder=" " required>
+                                                <label for="twofa_current_password">Current password</label>
+                                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                                                <button class="password-toggle" type="button" data-password-toggle="twofa_current_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
+                                            </div>
+                                            <div class="twofa-actions">
+                                                <button class="button" type="submit"><span>Verify &amp; enable 2FA</span></button>
+                                            </div>
+                                        </form>
+                                    </div>
+                                <?php endif; ?>
+
+                            <?php else: ?>
+                                <div class="twofa-block">
+                                    <div class="twofa-block__head">
+                                        <p class="twofa-block__eyebrow">Manage</p>
+                                        <h3>Two-factor authentication is on</h3>
+                                        <p>Your account is protected with a verification code sent to your <?= ha_escape((string)($user['two_factor_method'] ?? 'email')) ?>. Enter your password to turn it off.</p>
+                                    </div>
+                                    <form class="login-form" method="post" action="account.php?view=2fa" novalidate>
+                                        <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                                        <input type="hidden" name="action" value="disable_two_factor">
+                                        <div class="field">
+                                            <input id="twofa_disable_password" name="current_password" type="password" placeholder=" " required>
+                                            <label for="twofa_disable_password">Current password</label>
+                                            <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                                            <button class="password-toggle" type="button" data-password-toggle="twofa_disable_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
+                                        </div>
+                                        <div class="twofa-actions">
+                                            <button class="button button--ghost" type="submit"><span>Disable 2-factor authentication</span></button>
+                                        </div>
+                                    </form>
+                                </div>
+                            <?php endif; ?>
+                        </div>
                     </section>
                 </div>
             <?php elseif ($view === 'profile'): ?>
@@ -986,6 +1200,12 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
             menuBtn.addEventListener('click', (e) => { e.stopPropagation(); const open = nav.classList.toggle('is-open'); menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); });
             document.addEventListener('click', (e) => { if (!nav.contains(e.target) && !menuBtn.contains(e.target)) closeMenu(); });
             document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
+            const settingsToggle = nav.querySelector('[data-settings-toggle]');
+            const settingsSub = nav.querySelector('#dash-nav-settings');
+            const setSettingsOpen = (open) => { settingsToggle?.setAttribute('aria-expanded', open ? 'true' : 'false'); settingsSub?.classList.toggle('is-open', open); };
+            settingsToggle?.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); const open = !settingsSub?.classList.contains('is-open'); setSettingsOpen(open); });
+            const currentView = new URLSearchParams(window.location.search).get('view');
+            if (['settings','email','password','2fa','security'].includes(currentView || '')) setSettingsOpen(true);
         }
         document.querySelectorAll('[data-password-toggle]').forEach((button) => {
             button.addEventListener('click', () => {
