@@ -105,6 +105,7 @@ function ha_db(): PDO
             ? $sslCa
             : __DIR__ . DIRECTORY_SEPARATOR . $sslCa;
     }
+    $caCandidates[] = __DIR__ . DIRECTORY_SEPARATOR . 'isrgrootx1.pem';
     $iniCa = ini_get('openssl.cafile');
     if (is_string($iniCa) && $iniCa !== '') {
         $caCandidates[] = $iniCa;

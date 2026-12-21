@@ -38,7 +38,7 @@ $errors = [];
 $success = '';
 $action = '';
 $view = isset($_GET['view']) && is_string($_GET['view']) ? $_GET['view'] : '';
-$allowedViews = ['profile', 'email', 'password', 'settings', 'quick-actions', 'messages'];
+$allowedViews = ['profile', 'email', 'password', 'security', 'settings', 'quick-actions', 'messages'];
 if (!in_array($view, $allowedViews, true)) {
     $view = '';
 }
@@ -49,7 +49,7 @@ $maxTimers = 8;
 
 try {
     $pdo = ha_db();
-    $stmt = $pdo->prepare('SELECT first_name, last_name, email, mobile_number, created_at FROM users WHERE id = :id LIMIT 1');
+    $stmt = $pdo->prepare('SELECT first_name, last_name, email, mobile_number, created_at, two_factor_enabled FROM users WHERE id = :id LIMIT 1');
     $stmt->execute(['id' => $userId]);
     $user = $stmt->fetch();
     if (!$user) {
@@ -58,7 +58,7 @@ try {
     }
 } catch (Throwable $e) {
     error_log('[account:load] ' . $e->getMessage());
-    $user = ['first_name' => '', 'last_name' => '', 'email' => (string)($_SESSION['user']['email'] ?? ''), 'mobile_number' => '', 'created_at' => ''];
+    $user = ['first_name' => '', 'last_name' => '', 'email' => (string)($_SESSION['user']['email'] ?? ''), 'mobile_number' => '', 'created_at' => '', 'two_factor_enabled' => 0];
     $errors[] = 'Could not load account right now.';
 }
 
@@ -140,8 +140,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !$errors) {
     $submittedToken = isset($_POST['csrf_token']) && is_string($_POST['csrf_token']) ? $_POST['csrf_token'] : '';
     $action = isset($_POST['action']) && is_string($_POST['action']) ? $_POST['action'] : '';
     if ($action === 'update_profile') $view = 'profile';
-    if ($action === 'update_email') $view = 'email';
-    if ($action === 'update_password') $view = 'password';
+    if ($action === 'update_email') $view = 'settings';
+    if ($action === 'update_password') $view = 'settings';
+    if ($action === 'toggle_two_factor') $view = 'settings';
     if (in_array($action, ['add_quick_action', 'update_quick_action', 'delete_quick_action'], true)) { $view = 'quick-actions'; $qaTab = 'actions'; }
     if (in_array($action, ['add_timer', 'update_timer', 'delete_timer', 'toggle_timer_enabled'], true)) { $view = 'quick-actions'; $qaTab = 'timers'; }
     if (in_array($action, ['new_support_thread', 'reply_support_thread'], true)) { $view = 'messages'; }
@@ -240,9 +241,32 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST' && !$errors) {
                 $errors[] = 'Could not update password.';
             }
         }
+    } elseif ($action === 'toggle_two_factor') {
+        $desired = isset($_POST['two_factor_enabled']) && (string) $_POST['two_factor_enabled'] === '1' ? 1 : 0;
+        $password = isset($_POST['current_password']) && is_string($_POST['current_password']) ? $_POST['current_password'] : '';
+        if ($password === '') {
+            $errors[] = 'Enter your current password to update 2-factor authentication.';
+        } else {
+            try {
+                $stmt = $pdo->prepare('SELECT password_hash FROM users WHERE id = :id LIMIT 1');
+                $stmt->execute(['id' => $userId]);
+                $row = $stmt->fetch();
+                if (!$row || !password_verify($password, (string) $row['password_hash'])) {
+                    $errors[] = 'Current password is incorrect.';
+                } else {
+                    $stmt = $pdo->prepare('UPDATE users SET two_factor_enabled = :enabled WHERE id = :id');
+                    $stmt->execute(['enabled' => $desired, 'id' => $userId]);
+                    $user['two_factor_enabled'] = $desired;
+                    $success = $desired ? 'Two-factor authentication enabled.' : 'Two-factor authentication disabled.';
+                }
+            } catch (Throwable $e) {
+                error_log('[account:2fa] ' . $e->getMessage());
+                $errors[] = 'Could not update 2-factor authentication.';
+            }
+        }
     } elseif ($action === 'add_quick_action' || $action === 'update_quick_action') {
         $qaName = isset($_POST['qa_name']) && is_string($_POST['qa_name']) ? trim($_POST['qa_name']) : '';
-        $qaIcon = isset($_POST['qa_icon']) && is_string($_POST['qa_icon']) ? trim($_POST['qa_icon']) : '⚡';
+        $qaIcon = isset($_POST['qa_icon']) && is_string($_POST['qa_icon']) ? trim($_POST['qa_icon']) : 'âš¡';
         $qaId = isset($_POST['quick_action_id']) && ctype_digit((string) $_POST['quick_action_id']) ? (int) $_POST['quick_action_id'] : 0;
         $qaDeviceStates = isset($_POST['qa_device_state']) && is_array($_POST['qa_device_state']) ? $_POST['qa_device_state'] : [];
         $qaDeviceEnabled = isset($_POST['qa_device_enabled']) && is_array($_POST['qa_device_enabled']) ? $_POST['qa_device_enabled'] : [];
@@ -500,7 +524,7 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#071120">
-    <title>Account · Home Automation</title>
+    <title>Account Â· Home Automation</title>
     <link rel="stylesheet" href="style.css">
 </head>
 <body class="dashboard-page account-page">
@@ -562,13 +586,15 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                         elseif ($view === 'profile') echo 'Account profile';
                         elseif ($view === 'quick-actions') echo 'Quick actions';
                         elseif ($view === 'messages') echo 'Messages & support';
-                        else echo 'Settings';
+                        elseif ($view === 'security') echo 'Account security';
+                        else echo 'Account settings';
                     ?></h1>
                     <p class="dash-hero__sub"><?php
                         if ($view === '') echo 'Choose an option to manage your account.';
                         elseif ($view === 'quick-actions') echo 'Create one-tap actions that set multiple devices at once.';
                         elseif ($view === 'messages') echo 'Report a problem and view replies from the admin team.';
-                        else echo 'Manage your account details securely.';
+                        elseif ($view === 'security') echo 'Manage your email, password, and 2-factor authentication.';
+                        else echo 'Manage your account security settings.';
                     ?></p>
                 </div>
 
@@ -581,44 +607,101 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                 <div class="alert alert--success" role="status"><span><?= $successMessage ?></span></div>
             <?php endif; ?>
 
-            <?php if ($view === '' || $view === 'settings'): ?>
+            <?php if ($view === ''): ?>
                 <div class="account-grid account-grid--single">
-                    <?php if ($view === ''): ?>
                     <section class="dash-card account-profile-card">
                         <div class="account-profile">
                             <span class="account-profile__avatar"><?= ha_escape($initial) ?></span>
                             <div>
                                 <h2><?= ha_escape($name) ?></h2>
                                 <p><?= ha_escape($email) ?></p>
-                                <p class="account-profile__meta">Mobile: <?= ha_escape($mobile !== '' ? $mobile : '—') ?></p>
+                                <p class="account-profile__meta">Mobile: <?= ha_escape($mobile !== '' ? $mobile : 'â€”') ?></p>
                             </div>
                         </div>
                     </section>
-                    <?php endif; ?>
                     <section class="dash-card account-settings-card">
                         <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>Choose a setting</h2></div></div>
                         <div class="account-settings-list">
                             <a class="account-option account-option--inner" href="account.php?view=quick-actions">
                                 <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><path d="M13 2 4.5 13H11l-1 9 9.5-11H13l1-9Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></div>
                                 <div><strong>Quick actions</strong><span>Create one-tap scenes for your devices</span></div>
-                                <span class="account-option__arrow">→</span>
+                                <span class="account-option__arrow">â†’</span>
                             </a>
                             <a class="account-option account-option--inner" href="account.php?view=messages">
                                 <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><path d="M3.5 6.5h17v11a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-11Z" stroke="currentColor" stroke-width="1.7"/><path d="m4 8 8 6 8-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
                                 <div><strong>Messages & support</strong><span>Report a problem and read admin replies</span></div>
-                                <span class="account-option__arrow">→</span>
+                                <span class="account-option__arrow">â†’</span>
                             </a>
-                            <a class="account-option account-option--inner" href="account.php?view=email">
-                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="m4 7 8 6 8-6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
-                                <div><strong>Change email</strong><span>Update the email address for your account</span></div>
-                                <span class="account-option__arrow">→</span>
-                            </a>
-                            <a class="account-option account-option--inner" href="account.php?view=password">
-                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.7"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></div>
-                                <div><strong>Change password</strong><span>Set a new password for your account</span></div>
-                                <span class="account-option__arrow">→</span>
+                            <a class="account-option account-option--inner" href="account.php?view=settings">
+                                <div class="account-option__icon"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3 19 6v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="m9 12 2 2 4-5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+                                <div><strong>Account settings</strong><span>Change email, password, and 2-factor authentication</span></div>
+                                <span class="account-option__arrow">â†’</span>
                             </a>
                         </div>
+                    </section>
+                </div>
+            <?php elseif ($view === 'settings' || $view === 'security' || $view === 'email' || $view === 'password'): ?>
+                <div class="account-grid account-grid--single">
+                    <section class="dash-card">
+                        <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>Change email</h2></div></div>
+                        <form class="login-form" method="post" action="account.php?view=settings" novalidate>
+                            <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                            <input type="hidden" name="action" value="update_email">
+                            <div class="field">
+                                <input id="email" name="email" type="email" placeholder=" " required value="<?= ha_escape($email) ?>">
+                                <label for="email">Email address</label>
+                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="m4 7 8 6 8-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                            </div>
+                            <div class="field">
+                                <input id="email_current_password" name="current_password" type="password" placeholder=" " required>
+                                <label for="email_current_password">Current password</label>
+                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                                <button class="password-toggle" type="button" data-password-toggle="email_current_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
+                            </div>
+                            <button class="button" type="submit"><span>Update email</span></button>
+                        </form>
+                    </section>
+                    <section class="dash-card">
+                        <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>Change password</h2></div></div>
+                        <form class="login-form" method="post" action="account.php?view=settings" novalidate>
+                            <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                            <input type="hidden" name="action" value="update_password">
+                            <div class="field">
+                                <input id="current_password" name="current_password" type="password" placeholder=" " required>
+                                <label for="current_password">Current password</label>
+                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                                <button class="password-toggle" type="button" data-password-toggle="current_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
+                            </div>
+                            <div class="field">
+                                <input id="new_password" name="new_password" type="password" placeholder=" " required>
+                                <label for="new_password">New password</label>
+                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                                <button class="password-toggle" type="button" data-password-toggle="new_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
+                            </div>
+                            <div class="field">
+                                <input id="confirm_new_password" name="confirm_password" type="password" placeholder=" " required>
+                                <label for="confirm_new_password">Confirm new password</label>
+                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                                <button class="password-toggle" type="button" data-password-toggle="confirm_new_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
+                            </div>
+                            <button class="button" type="submit"><span>Update password</span></button>
+                        </form>
+                    </section>
+                    <section class="dash-card">
+                        <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>2-Factor Authentication</h2></div></div>
+                        <p class="dash-hero__sub" style="margin-bottom:14px;"><?= !empty($user['two_factor_enabled']) ? '2-factor authentication is currently enabled.' : '2-factor authentication is currently disabled.' ?></p>
+                        <form class="login-form" method="post" action="account.php?view=settings" novalidate>
+                            <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
+                            <input type="hidden" name="action" value="toggle_two_factor">
+                            <input type="hidden" name="two_factor_enabled" value="<?= !empty($user['two_factor_enabled']) ? '0' : '1' ?>">
+                            <div class="field">
+                                <input id="twofa_current_password" name="current_password" type="password" placeholder=" " required>
+                                <label for="twofa_current_password">Current password</label>
+                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+                                <button class="password-toggle" type="button" data-password-toggle="twofa_current_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
+                            </div>
+                            <button class="button" type="submit"><span><?= !empty($user['two_factor_enabled']) ? 'Disable 2-factor authentication' : 'Enable 2-factor authentication' ?></span></button>
+                        </form>
                     </section>
                 </div>
             <?php elseif ($view === 'profile'): ?>
@@ -646,57 +729,6 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                 <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="6.5" y="3.5" width="11" height="17" rx="2.2" stroke="currentColor" stroke-width="1.6"/><path d="M9.5 6.5h5M10.5 17.5h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
                             </div>
                             <button class="button" type="submit"><span>Save profile</span></button>
-                        </form>
-                    </section>
-                </div>
-            <?php elseif ($view === 'email'): ?>
-                <div class="account-grid account-grid--single">
-                    <section class="dash-card">
-                        <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>Change email</h2></div></div>
-                        <form class="login-form" method="post" action="account.php?view=email" novalidate>
-                            <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
-                            <input type="hidden" name="action" value="update_email">
-                            <div class="field">
-                                <input id="email" name="email" type="email" placeholder=" " required value="<?= ha_escape($email) ?>">
-                                <label for="email">Email address</label>
-                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="m4 7 8 6 8-6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                            </div>
-                            <div class="field">
-                                <input id="email_current_password" name="current_password" type="password" placeholder=" " required>
-                                <label for="email_current_password">Current password</label>
-                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-                                <button class="password-toggle" type="button" data-password-toggle="email_current_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
-                            </div>
-                            <button class="button" type="submit"><span>Update email</span></button>
-                        </form>
-                    </section>
-                </div>
-            <?php elseif ($view === 'password'): ?>
-                <div class="account-grid account-grid--single">
-                    <section class="dash-card">
-                        <div class="dash-card__head"><div><p class="eyebrow">Settings</p><h2>Change password</h2></div></div>
-                        <form class="login-form" method="post" action="account.php?view=password" novalidate>
-                            <input type="hidden" name="csrf_token" value="<?= $csrfToken ?>">
-                            <input type="hidden" name="action" value="update_password">
-                            <div class="field">
-                                <input id="current_password" name="current_password" type="password" placeholder=" " required>
-                                <label for="current_password">Current password</label>
-                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-                                <button class="password-toggle" type="button" data-password-toggle="current_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
-                            </div>
-                            <div class="field">
-                                <input id="new_password" name="new_password" type="password" placeholder=" " required>
-                                <label for="new_password">New password</label>
-                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-                                <button class="password-toggle" type="button" data-password-toggle="new_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
-                            </div>
-                            <div class="field">
-                                <input id="confirm_new_password" name="confirm_password" type="password" placeholder=" " required>
-                                <label for="confirm_new_password">Confirm new password</label>
-                                <svg class="field__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4.5" y="10" width="15" height="10" rx="2.5" stroke="currentColor" stroke-width="1.6"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
-                                <button class="password-toggle" type="button" data-password-toggle="confirm_new_password" aria-label="Show password"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M2.5 12S6 6.2 12 6.2 21.5 12 21.5 12 18 17.8 12 17.8 2.5 12 2.5 12Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.6"/></svg></button>
-                            </div>
-                            <button class="button" type="submit"><span>Update password</span></button>
                         </form>
                     </section>
                 </div>
@@ -868,7 +900,7 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                     <?php $fromAdmin = (string) $msg['sender'] === 'admin'; ?>
                                     <article class="support-msg <?= $fromAdmin ? 'support-msg--admin' : 'support-msg--user' ?>">
                                         <div class="support-msg__meta">
-                                            <strong><?= $fromAdmin ? 'Admin' . ((string) ($msg['admin_email'] ?? '') !== '' ? ' · ' . ha_escape((string) $msg['admin_email']) : '') : 'You' ?></strong>
+                                            <strong><?= $fromAdmin ? 'Admin' . ((string) ($msg['admin_email'] ?? '') !== '' ? ' Â· ' . ha_escape((string) $msg['admin_email']) : '') : 'You' ?></strong>
                                             <span><?= ha_escape(ha_support_format_time((string) $msg['created_at'])) ?></span>
                                         </div>
                                         <p class="support-msg__body"><?= nl2br(ha_escape((string) $msg['body'])) ?></p>
@@ -917,7 +949,7 @@ $successMessage = $success !== '' ? ha_escape($success) : '';
                                     $tid = (int) $thread['id'];
                                     $preview = trim((string) preg_replace('/\s+/', ' ', (string) ($thread['last_body'] ?? '')));
                                     if (mb_strlen($preview) > 110) {
-                                        $preview = mb_substr($preview, 0, 110) . '…';
+                                        $preview = mb_substr($preview, 0, 110) . 'â€¦';
                                     }
                                     $unread = (int) ($thread['unread'] ?? 0);
                                     ?>
